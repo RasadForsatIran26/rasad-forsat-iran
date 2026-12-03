@@ -275,3 +275,4 @@ if __name__ == "__main__":
             print("خطای برنامه:", error)
 
         time.sleep(POLL_SECONDS)
+                
