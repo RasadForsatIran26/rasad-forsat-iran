@@ -16,8 +16,8 @@ CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
 POLL_SECONDS = int(os.getenv("POLL_SECONDS", "300"))
 DB_PATH = os.getenv("DATABASE_PATH", "rasad.db")
 
-# انتشار تا زمان تأیید دسترسی ربات غیرفعال است
 PUBLISH_ENABLED = os.getenv("PUBLISH_ENABLED", "false").lower() == "true"
+TEST_TELEGRAM_ON_START = os.getenv("TEST_TELEGRAM_ON_START", "false").lower() == "true"
 
 MAX_ITEMS_PER_SOURCE = 3
 MAX_SUMMARY_LENGTH = 500
@@ -86,8 +86,9 @@ def send_to_telegram(message):
         response.raise_for_status()
 
         result = response.json()
+
         if result.get("ok"):
-            print("خبر با موفقیت به تلگرام ارسال شد.")
+            print("پیام با موفقیت به تلگرام ارسال شد.")
             return True
 
         print("خطای تلگرام:", result)
@@ -96,6 +97,16 @@ def send_to_telegram(message):
     except Exception as error:
         print("خطا در ارسال تلگرام:", error)
         return False
+
+
+def send_test_message():
+    message = (
+        "✅ پیام آزمایشی رصد فرصت ایران\n\n"
+        "اتصال ربات به کانال با موفقیت بررسی شد.\n"
+        "انتشار خودکار خبرها همچنان غیرفعال است."
+    )
+
+    return send_to_telegram(message)
 
 
 def poll_once():
@@ -133,8 +144,6 @@ def poll_once():
                     (source["url"] + link + title).encode("utf-8")
                 ).hexdigest()
 
-                category = classify(title + " " + summary)
-
                 exists = conn.execute(
                     "SELECT 1 FROM items WHERE id = ?",
                     (fingerprint,)
@@ -143,7 +152,20 @@ def poll_once():
                 if exists:
                     continue
 
-                # ابتدا خبر ثبت می‌شود تا تکراری نشود
+                category = classify(title + " " + summary)
+
+                if PUBLISH_ENABLED:
+                    message = (
+                        f"📰 {title}\n\n"
+                        f"📌 دسته‌بندی: {category}\n"
+                        f"🏢 منبع: {source['name']}\n\n"
+                        f"{summary[:MAX_SUMMARY_LENGTH]}\n\n"
+                        f"🔗 لینک خبر:\n{link}"
+                    )
+
+                    if not send_to_telegram(message):
+                        continue
+
                 conn.execute(
                     """INSERT INTO items
                     (id, title, link, category, published)
@@ -160,22 +182,6 @@ def poll_once():
 
                 print(f"[{category}] {title}")
 
-                if PUBLISH_ENABLED:
-                    short_summary = summary[:MAX_SUMMARY_LENGTH]
-
-                    message = (
-                        f"📰 {title}\n\n"
-                        f"📌 دسته‌بندی: {category}\n"
-                        f"🏢 منبع: {source['name']}\n\n"
-                    )
-
-                    if short_summary:
-                        message += short_summary + "\n\n"
-
-                    message += f"🔗 لینک خبر:\n{link}"
-
-                    send_to_telegram(message)
-
         except Exception as error:
             print("خطا در منبع", source.get("name"), ":", error)
 
@@ -184,7 +190,11 @@ def poll_once():
 
 if __name__ == "__main__":
     print("سامانه رصد فرصت ایران آغاز شد.")
-    print("وضعیت انتشار:", "فعال" if PUBLISH_ENABLED else "غیرفعال")
+    print("وضعیت انتشار خبرها:", "فعال" if PUBLISH_ENABLED else "غیرفعال")
+
+    if TEST_TELEGRAM_ON_START:
+        print("در حال ارسال پیام آزمایشی...")
+        send_test_message()
 
     while True:
         try:
