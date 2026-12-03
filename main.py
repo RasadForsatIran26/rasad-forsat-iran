@@ -13,22 +13,76 @@ from datetime import datetime, timezone
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
+
 POLL_SECONDS = int(os.getenv("POLL_SECONDS", "300"))
 DB_PATH = os.getenv("DATABASE_PATH", "rasad.db")
 
 PUBLISH_ENABLED = os.getenv("PUBLISH_ENABLED", "false").lower() == "true"
 TEST_TELEGRAM_ON_START = os.getenv("TEST_TELEGRAM_ON_START", "false").lower() == "true"
 
-MAX_ITEMS_PER_SOURCE = 3
+MAX_ITEMS_PER_SOURCE = 5
 MAX_SUMMARY_LENGTH = 500
 
-KEYWORDS = {
-    "استخدام": ["استخدام", "جذب نیرو", "آزمون استخدامی", "فرصت شغلی"],
-    "خودرو": ["فروش خودرو", "قرعه کشی خودرو", "پیش فروش خودرو"],
-    "مزایده": ["مزایده", "حراج"],
-    "وام": ["وام", "تسهیلات", "اعتبار"],
-    "بازار": ["طلا", "دلار", "بیت کوین", "بورس", "ارز", "نفت", "سهام"],
-    "سرمایه گذاری": ["سرمایه گذاری", "کارآفرینی", "فرصت اقتصادی"]
+# موضوعات نامرتبط و سیاسی که باید حذف شوند
+BLOCK_WORDS = [
+    "انتخابات", "حزب سیاسی", "جناح سیاسی", "مذاکرات سیاسی",
+    "سیاست خارجی", "درگیری سیاسی", "رقابت سیاسی",
+    "جنگ", "حمله نظامی", "ترور", "کودتا",
+    "پرونده قضایی", "قتل", "سرقت", "نزاع",
+    "انفجار", "حادثه مرگبار"
+]
+
+CATEGORIES = {
+    "بازار و سرمایه": [
+        "دلار", "ارز", "یورو", "طلا", "سکه", "بورس",
+        "شاخص بورس", "نفت", "بیت کوین", "رمزارز",
+        "قیمت تتر", "بازار سرمایه", "نرخ ارز",
+        "قیمت طلا", "قیمت سکه", "قیمت دلار"
+    ],
+
+    "استخدام و شغل": [
+        "استخدام", "جذب نیرو", "آزمون استخدامی",
+        "فرصت شغلی", "ثبت نام آزمون", "شرایط استخدام",
+        "استخدامی", "نیروی انسانی", "مهلت ثبت نام"
+    ],
+
+    "خودرو و ثبت نام": [
+        "خودرو", "خودروساز", "فروش خودرو", "پیش فروش",
+        "فروش فوری", "قرعه کشی خودرو", "ثبت نام خودرو",
+        "سامانه یکپارچه", "تحویل خودرو", "قیمت کارخانه",
+        "قیمت خودرو", "طرح فروش", "سود مشارکت"
+    ],
+
+    "ورزش": [
+        "فوتبال", "والیبال", "بسکتبال", "کشتی",
+        "تیم ملی", "لیگ برتر", "فدراسیون",
+        "مسابقه", "قهرمانی", "ورزشکار", "المپیک",
+        "جام جهانی", "نتیجه بازی", "فوتسال",
+        "تنیس", "ورزش"
+    ],
+
+    "تعطیلی و اطلاعیه‌ها": [
+        "تعطیلی مدارس", "تعطیلی دانشگاه",
+        "تعطیلی ادارات", "تعطیلی بانک",
+        "مدارس تعطیل", "دانشگاه تعطیل",
+        "غیرحضوری شدن مدارس", "آموزش غیرحضوری",
+        "تعطیلی فردا", "تعطیلی سراسری",
+        "تعطیلی در استان", "تعطیلی در شهرستان",
+        "تغییر ساعت کاری", "دورکاری ادارات"
+    ],
+
+    "وام و تسهیلات": [
+        "وام", "تسهیلات", "وام ازدواج",
+        "وام مسکن", "وام فرزندآوری",
+        "ثبت نام وام", "شرایط دریافت وام",
+        "وام اشتغال", "وام ضروری"
+    ],
+
+    "فرصت‌های اقتصادی": [
+        "مزایده", "مناقصه", "سرمایه گذاری",
+        "فرصت سرمایه گذاری", "عرضه اولیه",
+        "تسهیلات کسب و کار", "کارآفرینی"
+    ]
 }
 
 
@@ -38,8 +92,24 @@ def clean_text(value):
     return re.sub(r"\s+", " ", value).strip()
 
 
+def classify(title, summary="", source_category=""):
+    text = (title + " " + summary).lower()
+
+    # حذف خبرهای سیاسی و حوادث نامرتبط
+    if any(word in text for word in BLOCK_WORDS):
+        return None
+
+    # فقط موضوعات مورد تأیید پذیرفته شوند
+    for category, words in CATEGORIES.items():
+        if any(word.lower() in text for word in words):
+            return category
+
+    return None
+
+
 def connect_db():
     conn = sqlite3.connect(DB_PATH)
+
     conn.execute("""
         CREATE TABLE IF NOT EXISTS items (
             id TEXT PRIMARY KEY,
@@ -49,16 +119,9 @@ def connect_db():
             published TEXT
         )
     """)
+
     conn.commit()
     return conn
-
-
-def classify(text):
-    text = text.lower()
-    for category, words in KEYWORDS.items():
-        if any(word.lower() in text for word in words):
-            return category
-    return "اخبار عمومی"
 
 
 def load_sources():
@@ -83,12 +146,12 @@ def send_to_telegram(message):
             },
             timeout=20
         )
-        response.raise_for_status()
 
+        response.raise_for_status()
         result = response.json()
 
         if result.get("ok"):
-            print("پیام با موفقیت به تلگرام ارسال شد.")
+            print("پیام با موفقیت ارسال شد.")
             return True
 
         print("خطای تلگرام:", result)
@@ -101,11 +164,9 @@ def send_to_telegram(message):
 
 def send_test_message():
     message = (
-        "✅ پیام آزمایشی رصد فرصت ایران\n\n"
-        "اتصال ربات به کانال با موفقیت بررسی شد.\n"
-        "انتشار خودکار خبرها همچنان غیرفعال است."
+        "پیام آزمایشی رصد فرصت ایران\n\n"
+        "اتصال ربات با موفقیت بررسی شد."
     )
-
     return send_to_telegram(message)
 
 
@@ -127,13 +188,13 @@ def poll_once():
             feed = feedparser.parse(source["url"])
 
             if getattr(feed, "bozo", False) and not feed.entries:
-                print("خطا در دریافت:", source["name"])
+                print("خطا در دریافت منبع:", source["name"])
                 continue
 
             entries = feed.entries[:MAX_ITEMS_PER_SOURCE]
 
             for entry in reversed(entries):
-                title = clean_text(entry.get("title", "بدون عنوان"))
+                title = clean_text(entry.get("title", ""))
                 link = entry.get("link", "").strip()
                 summary = clean_text(entry.get("summary", ""))
 
@@ -152,14 +213,24 @@ def poll_once():
                 if exists:
                     continue
 
-                category = classify(title + " " + summary)
+                category = classify(
+                    title,
+                    summary,
+                    source.get("category", "")
+                )
+
+                if category is None:
+                    print("[حذف خبر نامرتبط]", title)
+                    continue
+
+                print(f"[خبر مناسب - {category}] {title}")
 
                 if PUBLISH_ENABLED:
                     message = (
+                        f"📌 {category}\n\n"
                         f"📰 {title}\n\n"
-                        f"📌 دسته‌بندی: {category}\n"
-                        f"🏢 منبع: {source['name']}\n\n"
                         f"{summary[:MAX_SUMMARY_LENGTH]}\n\n"
+                        f"🏢 منبع: {source['name']}\n\n"
                         f"🔗 لینک خبر:\n{link}"
                     )
 
@@ -167,9 +238,11 @@ def poll_once():
                         continue
 
                 conn.execute(
-                    """INSERT INTO items
+                    """
+                    INSERT INTO items
                     (id, title, link, category, published)
-                    VALUES (?, ?, ?, ?, ?)""",
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
                     (
                         fingerprint,
                         title,
@@ -178,9 +251,8 @@ def poll_once():
                         datetime.now(timezone.utc).isoformat()
                     )
                 )
-                conn.commit()
 
-                print(f"[{category}] {title}")
+                conn.commit()
 
         except Exception as error:
             print("خطا در منبع", source.get("name"), ":", error)
@@ -190,10 +262,10 @@ def poll_once():
 
 if __name__ == "__main__":
     print("سامانه رصد فرصت ایران آغاز شد.")
-    print("وضعیت انتشار خبرها:", "فعال" if PUBLISH_ENABLED else "غیرفعال")
+    print("انتشار خودکار:", "فعال" if PUBLISH_ENABLED else "غیرفعال")
 
     if TEST_TELEGRAM_ON_START:
-        print("در حال ارسال پیام آزمایشی...")
+        print("ارسال پیام آزمایشی...")
         send_test_message()
 
     while True:
