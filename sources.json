@@ -1,45 +1,45 @@
 
 [
   {
-    "name": "ایسنا",
-    "url": "https://www.isna.ir/rss",
+    "name": "پول نیوز - بازارهای مالی",
+    "url": "https://poollnews.ir/category/بازارهای-مالی/feed/",
     "enabled": true,
-    "category": "news"
+    "category": "بازار و سرمایه"
   },
   {
-    "name": "خبرگزاری مهر",
-    "url": "https://www.mehrnews.com/rss",
+    "name": "پول نیوز - خودرو",
+    "url": "https://poollnews.ir/category/صنعت-و-تجارت/خودرو/feed/",
     "enabled": true,
-    "category": "news"
+    "category": "خودرو"
   },
   {
-    "name": "تابناک",
-    "url": "https://www.tabnak.ir/fa/rss/allnews",
+    "name": "پول نیوز - ورزش",
+    "url": "https://poollnews.ir/category/ورزشی/feed/",
     "enabled": true,
-    "category": "news"
+    "category": "ورزش"
   },
   {
-    "name": "خبرآنلاین",
-    "url": "https://www.khabaronline.ir/rss",
+    "name": "صبح ساحل - استخدام",
+    "url": "https://sobhesahelnews.ir/rss/category/estekhdam.xml",
     "enabled": true,
-    "category": "news"
+    "category": "استخدام"
   },
   {
-    "name": "عصر ایران",
-    "url": "https://www.asriran.com/fa/rss/allnews",
+    "name": "صبح ساحل - اقتصاد",
+    "url": "https://sobhesahelnews.ir/rss/category/Economy.xml",
     "enabled": true,
-    "category": "news"
+    "category": "بازار و اقتصاد"
   },
   {
-    "name": "باشگاه خبرنگاران جوان",
-    "url": "https://www.yjc.ir/fa/rss/allnews",
+    "name": "صبح ساحل - شهرستان‌ها",
+    "url": "https://sobhesahelnews.ir/rss/category/Local-News.xml",
     "enabled": true,
-    "category": "news"
+    "category": "اخبار محلی و تعطیلی‌ها"
   },
   {
-    "name": "تسنیم",
-    "url": "https://www.tasnimnews.com/fa/rss",
+    "name": "صبح ساحل - ورزش",
+    "url": "https://sobhesahelnews.ir/rss/category/sport.xml",
     "enabled": true,
-    "category": "news"
+    "category": "ورزش"
   }
 ]
