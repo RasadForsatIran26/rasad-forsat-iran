@@ -1,8 +1,45 @@
+
 [
   {
-    "name": "نمونه آزمایشی",
-    "url": "https://example.org/rss.xml",
-    "enabled": false,
-    "category": "other"
+    "name": "ایسنا",
+    "url": "https://www.isna.ir/rss",
+    "enabled": true,
+    "category": "news"
+  },
+  {
+    "name": "خبرگزاری مهر",
+    "url": "https://www.mehrnews.com/rss",
+    "enabled": true,
+    "category": "news"
+  },
+  {
+    "name": "تابناک",
+    "url": "https://www.tabnak.ir/fa/rss/allnews",
+    "enabled": true,
+    "category": "news"
+  },
+  {
+    "name": "خبرآنلاین",
+    "url": "https://www.khabaronline.ir/rss",
+    "enabled": true,
+    "category": "news"
+  },
+  {
+    "name": "عصر ایران",
+    "url": "https://www.asriran.com/fa/rss/allnews",
+    "enabled": true,
+    "category": "news"
+  },
+  {
+    "name": "باشگاه خبرنگاران جوان",
+    "url": "https://www.yjc.ir/fa/rss/allnews",
+    "enabled": true,
+    "category": "news"
+  },
+  {
+    "name": "تسنیم",
+    "url": "https://www.tasnimnews.com/fa/rss",
+    "enabled": true,
+    "category": "news"
   }
 ]
