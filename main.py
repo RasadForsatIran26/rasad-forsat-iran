@@ -1,21 +1,26 @@
 
-import json
 import os
-import sqlite3
+import re
+import json
 import time
+import html
 import hashlib
-from datetime import datetime, timezone
-
-import feedparser
+import sqlite3
 import requests
-from dotenv import load_dotenv
+import feedparser
 
-load_dotenv()
+from datetime import datetime, timezone
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
 POLL_SECONDS = int(os.getenv("POLL_SECONDS", "300"))
 DB_PATH = os.getenv("DATABASE_PATH", "rasad.db")
+
+# انتشار تا زمان تأیید دسترسی ربات غیرفعال است
+PUBLISH_ENABLED = os.getenv("PUBLISH_ENABLED", "false").lower() == "true"
+
+MAX_ITEMS_PER_SOURCE = 3
+MAX_SUMMARY_LENGTH = 500
 
 KEYWORDS = {
     "استخدام": ["استخدام", "جذب نیرو", "آزمون استخدامی", "فرصت شغلی"],
@@ -25,6 +30,12 @@ KEYWORDS = {
     "بازار": ["طلا", "دلار", "بیت کوین", "بورس", "ارز", "نفت", "سهام"],
     "سرمایه گذاری": ["سرمایه گذاری", "کارآفرینی", "فرصت اقتصادی"]
 }
+
+
+def clean_text(value):
+    value = re.sub(r"<[^>]+>", " ", value or "")
+    value = html.unescape(value)
+    return re.sub(r"\s+", " ", value).strip()
 
 
 def connect_db():
@@ -47,7 +58,7 @@ def classify(text):
     for category, words in KEYWORDS.items():
         if any(word.lower() in text for word in words):
             return category
-    return "سایر"
+    return "اخبار عمومی"
 
 
 def load_sources():
@@ -55,58 +66,125 @@ def load_sources():
         return json.load(file)
 
 
+def send_to_telegram(message):
+    if not TOKEN or not CHANNEL_ID:
+        print("خطا: تنظیمات تلگرام کامل نیست.")
+        return False
+
+    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+
+    try:
+        response = requests.post(
+            url,
+            json={
+                "chat_id": CHANNEL_ID,
+                "text": message,
+                "disable_web_page_preview": True
+            },
+            timeout=20
+        )
+        response.raise_for_status()
+
+        result = response.json()
+        if result.get("ok"):
+            print("خبر با موفقیت به تلگرام ارسال شد.")
+            return True
+
+        print("خطای تلگرام:", result)
+        return False
+
+    except Exception as error:
+        print("خطا در ارسال تلگرام:", error)
+        return False
+
+
 def poll_once():
     conn = connect_db()
 
-    for source in load_sources():
+    try:
+        sources = load_sources()
+    except Exception as error:
+        print("خطا در خواندن منابع:", error)
+        conn.close()
+        return
+
+    for source in sources:
         if not source.get("enabled"):
             continue
 
         try:
             feed = feedparser.parse(source["url"])
 
-            for entry in feed.entries:
-                title = entry.get("title", "بدون عنوان")
-                link = entry.get("link", "")
-                summary = entry.get("summary", "")
+            if getattr(feed, "bozo", False) and not feed.entries:
+                print("خطا در دریافت:", source["name"])
+                continue
+
+            entries = feed.entries[:MAX_ITEMS_PER_SOURCE]
+
+            for entry in reversed(entries):
+                title = clean_text(entry.get("title", "بدون عنوان"))
+                link = entry.get("link", "").strip()
+                summary = clean_text(entry.get("summary", ""))
+
+                if not title or not link:
+                    continue
 
                 fingerprint = hashlib.sha256(
-                    (source["url"] + link + title).encode()
+                    (source["url"] + link + title).encode("utf-8")
                 ).hexdigest()
 
                 category = classify(title + " " + summary)
 
-                try:
-                    conn.execute(
-                        """INSERT INTO items
-                        (id, title, link, category, published)
-                        VALUES (?, ?, ?, ?, ?)""",
-                        (
-                            fingerprint,
-                            title,
-                            link,
-                            category,
-                            datetime.now(timezone.utc).isoformat()
-                        )
-                    )
-                    conn.commit()
+                exists = conn.execute(
+                    "SELECT 1 FROM items WHERE id = ?",
+                    (fingerprint,)
+                ).fetchone()
 
-                    print(f"[{category}] {title}")
-                    print(link)
-                    print("-" * 40)
-
-                except sqlite3.IntegrityError:
+                if exists:
                     continue
 
+                # ابتدا خبر ثبت می‌شود تا تکراری نشود
+                conn.execute(
+                    """INSERT INTO items
+                    (id, title, link, category, published)
+                    VALUES (?, ?, ?, ?, ?)""",
+                    (
+                        fingerprint,
+                        title,
+                        link,
+                        category,
+                        datetime.now(timezone.utc).isoformat()
+                    )
+                )
+                conn.commit()
+
+                print(f"[{category}] {title}")
+
+                if PUBLISH_ENABLED:
+                    short_summary = summary[:MAX_SUMMARY_LENGTH]
+
+                    message = (
+                        f"📰 {title}\n\n"
+                        f"📌 دسته‌بندی: {category}\n"
+                        f"🏢 منبع: {source['name']}\n\n"
+                    )
+
+                    if short_summary:
+                        message += short_summary + "\n\n"
+
+                    message += f"🔗 لینک خبر:\n{link}"
+
+                    send_to_telegram(message)
+
         except Exception as error:
-            print("خطا در دریافت منبع:", error)
+            print("خطا در منبع", source.get("name"), ":", error)
 
     conn.close()
 
 
 if __name__ == "__main__":
     print("سامانه رصد فرصت ایران آغاز شد.")
-    print("حالت فعلی: آزمایشی و بدون انتشار خودکار")
+    print("وضعیت انتشار:", "فعال" if PUBLISH_ENABLED else "غیرفعال")
 
     while True:
         try:
@@ -115,4 +193,3 @@ if __name__ == "__main__":
             print("خطای برنامه:", error)
 
         time.sleep(POLL_SECONDS)
-              
