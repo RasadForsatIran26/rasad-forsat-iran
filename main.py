@@ -342,18 +342,51 @@ def poll_once():
 
                 if not title or not link:
                     continue
+from datetime import datetime, timezone, timedelta
+                
+fingerprint = hashlib.sha256(
+    (source["url"] + link + title).encode("utf-8")
+).hexdigest()
 
-                fingerprint = hashlib.sha256(
-                    (source["url"] + link + title).encode("utf-8")
-                ).hexdigest()
+exists = conn.execute(
+    "SELECT 1 FROM items WHERE id = ?",
+    (fingerprint,)
+).fetchone()
 
-                exists = conn.execute(
-                    "SELECT 1 FROM items WHERE id = ?",
-                    (fingerprint,)
-                ).fetchone()
+if exists:
+    print("[خبر تکراری - همان منبع]", title)
+    continue
 
-                if exists:
-                    continue
+normalized_title = re.sub(
+    r"[^\w\s]", "", title.lower()
+)
+normalized_title = re.sub(r"\s+", " ", normalized_title).strip()
+
+cutoff = (
+    datetime.now(timezone.utc) - timedelta(days=3)
+).isoformat()
+
+recent_items = conn.execute(
+    "SELECT title FROM items WHERE published >= ?",
+    (cutoff,)
+).fetchall()
+
+duplicate = False
+
+for old_item in recent_items:
+    old_title = re.sub(
+        r"[^\w\s]", "", (old_item[0] or "").lower()
+    )
+    old_title = re.sub(r"\s+", " ", old_title).strip()
+
+    if normalized_title == old_title:
+        duplicate = True
+        break
+
+if duplicate:
+    print("[خبر تکراری - منابع مختلف]", title)
+    continue
+    
 
                 category = classify(
                     title,
