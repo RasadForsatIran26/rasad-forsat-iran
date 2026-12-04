@@ -20,10 +20,9 @@ DB_PATH = os.getenv("DATABASE_PATH", "rasad.db")
 PUBLISH_ENABLED = os.getenv("PUBLISH_ENABLED", "false").lower() == "true"
 TEST_TELEGRAM_ON_START = os.getenv("TEST_TELEGRAM_ON_START", "false").lower() == "true"
 
-MAX_ITEMS_PER_SOURCE = 5
-MAX_SUMMARY_LENGTH = 500
+MAX_ITEMS_PER_SOURCE = 15
+MAX_SUMMARY_LENGTH = 700
 
-# موضوعات نامرتبط و سیاسی که باید حذف شوند
 BLOCK_WORDS = [
     "انتخابات", "حزب سیاسی", "جناح سیاسی", "مذاکرات سیاسی",
     "سیاست خارجی", "درگیری سیاسی", "رقابت سیاسی",
@@ -33,24 +32,15 @@ BLOCK_WORDS = [
 ]
 
 CATEGORIES = {
-    "بازار و سرمایه": [
-        "دلار", "ارز", "یورو", "طلا", "سکه", "بورس",
-        "شاخص بورس", "نفت", "بیت کوین", "رمزارز",
-        "قیمت تتر", "بازار سرمایه", "نرخ ارز",
-        "قیمت طلا", "قیمت سکه", "قیمت دلار"
-    ],
-
-    "استخدام و شغل": [
-        "استخدام", "جذب نیرو", "آزمون استخدامی",
-        "فرصت شغلی", "ثبت نام آزمون", "شرایط استخدام",
-        "استخدامی", "نیروی انسانی", "مهلت ثبت نام"
-    ],
-
-    "خودرو و ثبت نام": [
-        "خودرو", "خودروساز", "فروش خودرو", "پیش فروش",
-        "فروش فوری", "قرعه کشی خودرو", "ثبت نام خودرو",
-        "سامانه یکپارچه", "تحویل خودرو", "قیمت کارخانه",
-        "قیمت خودرو", "طرح فروش", "سود مشارکت"
+    "تعطیلی و اطلاعیه‌ها": [
+        "تعطیلی مدارس", "تعطیلی مدرسه", "تعطیلی دانشگاه",
+        "تعطیلی ادارات", "تعطیلی بانک", "مدارس تعطیل",
+        "دانشگاه تعطیل", "غیرحضوری", "غیر حضوری",
+        "آموزش مجازی", "کلاس مجازی", "کلاس‌ها مجازی",
+        "تعطیل اعلام شد", "تعطیل خواهند بود",
+        "فعالیت مدارس", "تعطیلی فردا", "تعطیلی امروز",
+        "تعطیلی سراسری", "تعطیلی استان", "تعطیلی شهرستان",
+        "تغییر ساعت کاری", "دورکاری ادارات"
     ],
 
     "ورزش": [
@@ -58,24 +48,41 @@ CATEGORIES = {
         "تیم ملی", "لیگ برتر", "فدراسیون",
         "مسابقه", "قهرمانی", "ورزشکار", "المپیک",
         "جام جهانی", "نتیجه بازی", "فوتسال",
-        "تنیس", "ورزش"
+        "تنیس", "ورزش", "پیروزی", "شکست",
+        "مساوی", "نتیجه دیدار", "نتایج مسابقات",
+        "بازی امروز", "دیدار امروز", "گلزنی",
+        "صعود کرد", "حذف شد", "قهرمان شد"
     ],
 
-    "تعطیلی و اطلاعیه‌ها": [
-        "تعطیلی مدارس", "تعطیلی دانشگاه",
-        "تعطیلی ادارات", "تعطیلی بانک",
-        "مدارس تعطیل", "دانشگاه تعطیل",
-        "غیرحضوری شدن مدارس", "آموزش غیرحضوری",
-        "تعطیلی فردا", "تعطیلی سراسری",
-        "تعطیلی در استان", "تعطیلی در شهرستان",
-        "تغییر ساعت کاری", "دورکاری ادارات"
+    "بازار و سرمایه": [
+        "دلار", "ارز", "یورو", "طلا", "سکه", "بورس",
+        "شاخص بورس", "نفت", "بیت کوین", "رمزارز",
+        "قیمت تتر", "بازار سرمایه", "نرخ ارز",
+        "قیمت طلا", "قیمت سکه", "قیمت دلار",
+        "قیمت ارز", "بازار مالی"
+    ],
+
+    "استخدام و شغل": [
+        "استخدام", "جذب نیرو", "آزمون استخدامی",
+        "فرصت شغلی", "ثبت نام آزمون", "شرایط استخدام",
+        "استخدامی", "نیروی انسانی", "مهلت ثبت نام",
+        "آگهی استخدام", "جذب کارمند", "دعوت به همکاری"
+    ],
+
+    "خودرو و ثبت نام": [
+        "خودرو", "خودروساز", "فروش خودرو", "پیش فروش",
+        "فروش فوری", "قرعه کشی خودرو", "ثبت نام خودرو",
+        "سامانه یکپارچه", "تحویل خودرو", "قیمت کارخانه",
+        "قیمت خودرو", "طرح فروش", "سود مشارکت",
+        "عرضه خودرو", "فروش محصولات"
     ],
 
     "وام و تسهیلات": [
         "وام", "تسهیلات", "وام ازدواج",
         "وام مسکن", "وام فرزندآوری",
         "ثبت نام وام", "شرایط دریافت وام",
-        "وام اشتغال", "وام ضروری"
+        "وام اشتغال", "وام ضروری",
+        "وام بانکی", "تسهیلات بانکی"
     ],
 
     "فرصت‌های اقتصادی": [
@@ -84,6 +91,25 @@ CATEGORIES = {
         "تسهیلات کسب و کار", "کارآفرینی"
     ]
 }
+
+SOURCE_CATEGORY_MAP = {
+    "ورزش": "ورزش",
+    "استخدام": "استخدام و شغل",
+    "خودرو": "خودرو و ثبت نام",
+    "بازار و سرمایه": "بازار و سرمایه",
+    "بازار و اقتصاد": "بازار و سرمایه",
+    "اقتصاد": "بازار و سرمایه",
+    "اخبار محلی و تعطیلی‌ها": "تعطیلی و اطلاعیه‌ها",
+    "تعطیلی": "تعطیلی و اطلاعیه‌ها",
+    "وام و تسهیلات": "وام و تسهیلات"
+}
+
+ACTION_WORDS = [
+    "ثبت نام", "ثبت‌نام", "سامانه", "درخواست",
+    "نام نویسی", "نام‌نویسی", "مشاهده شرایط",
+    "شرایط استخدام", "ورود به سامانه", "خرید خودرو",
+    "دریافت وام", "فرم ثبت نام", "فرم ثبت‌نام"
+]
 
 
 def clean_text(value):
@@ -95,16 +121,56 @@ def clean_text(value):
 def classify(title, summary="", source_category=""):
     text = (title + " " + summary).lower()
 
-    # حذف خبرهای سیاسی و حوادث نامرتبط
     if any(word in text for word in BLOCK_WORDS):
         return None
 
-    # فقط موضوعات مورد تأیید پذیرفته شوند
     for category, words in CATEGORIES.items():
         if any(word.lower() in text for word in words):
             return category
 
+    source_category = source_category.strip()
+
+    for source_name, category in SOURCE_CATEGORY_MAP.items():
+        if source_name in source_category:
+            return category
+
     return None
+
+
+def extract_action_link(entry):
+    possible_fields = []
+
+    for field in ("content", "summary_detail", "description"):
+        value = entry.get(field)
+
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict):
+                    possible_fields.append(item.get("value", ""))
+
+        elif isinstance(value, dict):
+            possible_fields.append(value.get("value", ""))
+
+        elif isinstance(value, str):
+            possible_fields.append(value)
+
+    for content in possible_fields:
+        links = re.findall(
+            r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
+            content,
+            flags=re.IGNORECASE | re.DOTALL
+        )
+
+        for url, anchor_text in links:
+            anchor_text = clean_text(anchor_text)
+
+            if (
+                url.startswith("https://")
+                and any(word in anchor_text for word in ACTION_WORDS)
+            ):
+                return url
+
+    return ""
 
 
 def connect_db():
@@ -187,16 +253,23 @@ def poll_once():
         try:
             feed = feedparser.parse(source["url"])
 
-            if getattr(feed, "bozo", False) and not feed.entries:
-                print("خطا در دریافت منبع:", source["name"])
+            if not feed.entries:
+                print("منبع بدون خبر یا غیرقابل دسترس:", source["name"])
                 continue
+
+            if getattr(feed, "bozo", False):
+                print("هشدار در دریافت منبع:", source["name"])
 
             entries = feed.entries[:MAX_ITEMS_PER_SOURCE]
 
             for entry in reversed(entries):
                 title = clean_text(entry.get("title", ""))
                 link = entry.get("link", "").strip()
-                summary = clean_text(entry.get("summary", ""))
+
+                summary = clean_text(
+                    entry.get("summary", "") or
+                    entry.get("description", "")
+                )
 
                 if not title or not link:
                     continue
@@ -226,18 +299,31 @@ def poll_once():
                 print(f"[خبر مناسب - {category}] {title}")
 
                 if PUBLISH_ENABLED:
+                    action_link = extract_action_link(entry)
+
                     message = (
-    f"📌 {category}\n\n"
-    f"📰 {title}\n\n"
-    f"{summary[:MAX_SUMMARY_LENGTH]}\n\n"
-    f"🏢 منبع: {source['name']}\n\n"
-    f"🔗 لینک خبر:\n{link}\n\n"
-    f"📢 کانال رصد فرصت ایران:\n"
-    f"https://t.me/rasadirann"
-)
+                        f"📌 {category}\n\n"
+                        f"📰 {title}\n\n"
+                        f"{summary[:MAX_SUMMARY_LENGTH]}\n\n"
+                    )
+
+                    if action_link:
+                        message += (
+                            f"🔗 لینک اقدام و ثبت‌نام:\n"
+                            f"{action_link}\n\n"
+                        )
+
+                    message += (
+                        f"📢 کانال رصد فرصت ایران:\n"
+                        f"https://t.me/rasadirann"
+                    )
 
                     if not send_to_telegram(message):
                         continue
+
+                else:
+                    print("انتشار غیرفعال است؛ خبر ثبت نشد.")
+                    continue
 
                 conn.execute(
                     """
@@ -277,4 +363,3 @@ if __name__ == "__main__":
             print("خطای برنامه:", error)
 
         time.sleep(POLL_SECONDS)
-                
