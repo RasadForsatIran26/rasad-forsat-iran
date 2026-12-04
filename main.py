@@ -227,12 +227,14 @@ def poll_once():
 
                 if PUBLISH_ENABLED:
                     message = (
-                        f"📌 {category}\n\n"
-                        f"📰 {title}\n\n"
-                        f"{summary[:MAX_SUMMARY_LENGTH]}\n\n"
-                        f"🏢 منبع: {source['name']}\n\n"
-                        f"🔗 لینک خبر:\n{link}"
-                    )
+    f"📌 {category}\n\n"
+    f"📰 {title}\n\n"
+    f"{summary[:MAX_SUMMARY_LENGTH]}\n\n"
+    f"🏢 منبع: {source['name']}\n\n"
+    f"🔗 لینک خبر:\n{link}\n\n"
+    f"📢 کانال رصد فرصت ایران:\n"
+    f"https://t.me/rasadirann"
+)
 
                     if not send_to_telegram(message):
                         continue
