@@ -1,4 +1,3 @@
-
 import os
 import re
 import json
@@ -9,106 +8,238 @@ import sqlite3
 import requests
 import feedparser
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
 
 POLL_SECONDS = int(os.getenv("POLL_SECONDS", "300"))
 DB_PATH = os.getenv("DATABASE_PATH", "rasad.db")
-
 PUBLISH_ENABLED = os.getenv("PUBLISH_ENABLED", "false").lower() == "true"
 TEST_TELEGRAM_ON_START = os.getenv("TEST_TELEGRAM_ON_START", "false").lower() == "true"
 
 MAX_ITEMS_PER_SOURCE = 15
 MAX_SUMMARY_LENGTH = 700
 
+
 BLOCK_WORDS = [
     "انتخابات", "حزب سیاسی", "جناح سیاسی", "مذاکرات سیاسی",
     "سیاست خارجی", "درگیری سیاسی", "رقابت سیاسی",
     "جنگ", "حمله نظامی", "ترور", "کودتا",
-    "پرونده قضایی", "قتل", "سرقت", "نزاع",
-    "انفجار", "حادثه مرگبار"
+    "قتل", "سرقت", "نزاع", "انفجار",
+    "حادثه مرگبار", "تصادف", "سوانح رانندگی",
+    "قاچاق مواد مخدر", "مواد مخدر", "مشروبات الکلی",
+    "بازداشت", "دستگیر شد", "دستگیری", "کشف مواد",
+    "کشف حجاب", "درگیری مسلحانه", "آتش سوزی",
+    "آتش‌سوزی", "غرق شد", "جان باخت", "فوت کرد",
+    "کشته شد", "مجروح شد", "مصدوم شد"
 ]
 
+
 CATEGORIES = {
-    "تعطیلی و اطلاعیه‌ها": [
-        "تعطیلی مدارس", "تعطیلی مدرسه", "تعطیلی دانشگاه",
-        "تعطیلی ادارات", "تعطیلی بانک", "مدارس تعطیل",
-        "دانشگاه تعطیل", "غیرحضوری", "غیر حضوری",
-        "آموزش مجازی", "کلاس مجازی", "کلاس‌ها مجازی",
-        "تعطیل اعلام شد", "تعطیل خواهند بود",
-        "فعالیت مدارس", "تعطیلی فردا", "تعطیلی امروز",
-        "تعطیلی سراسری", "تعطیلی استان", "تعطیلی شهرستان",
-        "تغییر ساعت کاری", "دورکاری ادارات"
+    "خودرو و ثبت نام": [
+        "فروش فوری ایران خودرو",
+        "فروش فوری ایران‌خودرو",
+        "پیش فروش ایران خودرو",
+        "پیش‌فروش ایران خودرو",
+        "ثبت نام ایران خودرو",
+        "ثبت‌نام ایران خودرو",
+        "طرح فروش ایران خودرو",
+        "قرعه کشی ایران خودرو",
+        "قرعه‌کشی ایران خودرو",
+        "فروش فوری سایپا",
+        "پیش فروش سایپا",
+        "پیش‌فروش سایپا",
+        "ثبت نام سایپا",
+        "ثبت‌نام سایپا",
+        "طرح فروش سایپا",
+        "قرعه کشی سایپا",
+        "قرعه‌کشی سایپا",
+        "فروش فوری بهمن موتور",
+        "پیش فروش بهمن موتور",
+        "پیش‌فروش بهمن موتور",
+        "ثبت نام بهمن موتور",
+        "ثبت‌نام بهمن موتور",
+        "طرح فروش بهمن موتور",
+        "فروش محصولات ایران خودرو",
+        "فروش محصولات سایپا",
+        "فروش محصولات بهمن موتور",
+        "آغاز ثبت نام خودرو",
+        "آغاز ثبت‌نام خودرو",
+        "مهلت ثبت نام خودرو",
+        "مهلت ثبت‌نام خودرو",
+        "تمدید ثبت نام خودرو",
+        "تمدید ثبت‌نام خودرو",
+        "سامانه فروش ایران خودرو",
+        "سامانه فروش سایپا",
+        "سامانه فروش بهمن موتور"
     ],
 
-    "ورزش": [
-        "فوتبال", "والیبال", "بسکتبال", "کشتی",
-        "تیم ملی", "لیگ برتر", "فدراسیون",
-        "مسابقه", "قهرمانی", "ورزشکار", "المپیک",
-        "جام جهانی", "نتیجه بازی", "فوتسال",
-        "تنیس", "ورزش", "پیروزی", "شکست",
-        "مساوی", "نتیجه دیدار", "نتایج مسابقات",
-        "بازی امروز", "دیدار امروز", "گلزنی",
-        "صعود کرد", "حذف شد", "قهرمان شد"
-    ],
-
-    "بازار و سرمایه": [
-        "دلار", "ارز", "یورو", "طلا", "سکه", "بورس",
-        "شاخص بورس", "نفت", "بیت کوین", "رمزارز",
-        "قیمت تتر", "بازار سرمایه", "نرخ ارز",
-        "قیمت طلا", "قیمت سکه", "قیمت دلار",
-        "قیمت ارز", "بازار مالی"
+    "مزایده و مناقصه": [
+        "مزایده رسمی",
+        "آگهی مزایده",
+        "برگزاری مزایده",
+        "مزایده خودرو",
+        "مزایده خودروهای",
+        "مزایده املاک",
+        "مزایده ملک",
+        "مزایده ماشین آلات",
+        "مزایده ماشین‌آلات",
+        "مزایده تجهیزات",
+        "مزایده اموال",
+        "مزایده دولتی",
+        "مزایده دستگاه‌های اجرایی",
+        "سامانه تدارکات الکترونیکی دولت",
+        "ستاد ایران",
+        "setadiran.ir",
+        "مناقصه رسمی",
+        "آگهی مناقصه"
     ],
 
     "استخدام و شغل": [
-        "استخدام", "جذب نیرو", "آزمون استخدامی",
-        "فرصت شغلی", "ثبت نام آزمون", "شرایط استخدام",
-        "استخدامی", "نیروی انسانی", "مهلت ثبت نام",
-        "آگهی استخدام", "جذب کارمند", "دعوت به همکاری"
+        "استخدام",
+        "جذب نیرو",
+        "آزمون استخدامی",
+        "فرصت شغلی",
+        "شرایط استخدام",
+        "آگهی استخدام",
+        "جذب کارمند",
+        "دعوت به همکاری",
+        "استخدام نیروی انسانی",
+        "ثبت نام آزمون استخدامی",
+        "ثبت‌نام آزمون استخدامی",
+        "آزمون جذب نیرو"
     ],
 
-    "خودرو و ثبت نام": [
-        "خودرو", "خودروساز", "فروش خودرو", "پیش فروش",
-        "فروش فوری", "قرعه کشی خودرو", "ثبت نام خودرو",
-        "سامانه یکپارچه", "تحویل خودرو", "قیمت کارخانه",
-        "قیمت خودرو", "طرح فروش", "سود مشارکت",
-        "عرضه خودرو", "فروش محصولات"
+    "تعطیلی و اطلاعیه‌ها": [
+        "تعطیلی مدارس",
+        "تعطیلی مدرسه",
+        "تعطیلی دانشگاه‌ها",
+        "تعطیلی دانشگاه",
+        "تعطیلی ادارات",
+        "تعطیلی بانک‌ها",
+        "تعطیلی بانک",
+        "مدارس تعطیل اعلام شد",
+        "مدارس فردا تعطیل هستند",
+        "مدارس امروز تعطیل هستند",
+        "دانشگاه تعطیل اعلام شد",
+        "ادارات تعطیل اعلام شد",
+        "بانک‌ها تعطیل اعلام شد",
+        "تعطیلی فردا",
+        "تعطیلی امروز",
+        "تعطیلی سراسری",
+        "تعطیلی استان",
+        "تعطیلی شهرستان",
+        "تعطیلی در شهر",
+        "غیرحضوری شدن مدارس",
+        "مدارس غیرحضوری",
+        "فعالیت مدارس به صورت غیرحضوری",
+        "آموزش مجازی مدارس",
+        "تعطیلی به علت آلودگی هوا",
+        "تعطیلی به علت برودت هوا",
+        "تعطیلی به علت سرما",
+        "تعطیلی به علت گرما",
+        "تغییر ساعت کاری ادارات",
+        "دورکاری ادارات"
+    ],
+
+    "ورزش": [
+        "انتقال رسمی بازیکن",
+        "رسماً به تیم پیوست",
+        "قرارداد رسمی بازیکن",
+        "تمدید قرارداد بازیکن",
+        "نتیجه نهایی",
+        "نتایج نهایی",
+        "نتیجه بازی",
+        "نتیجه دیدار",
+        "با نتیجه",
+        "به برتری رسید",
+        "مساوی شد",
+        "شکست داد",
+        "جدول رده بندی",
+        "جدول رده‌بندی",
+        "رده بندی لیگ برتر",
+        "رده‌بندی لیگ برتر",
+        "جدول لیگ برتر",
+        "برنامه مسابقات",
+        "برنامه بازی ها",
+        "برنامه بازی‌ها",
+        "زمان برگزاری مسابقه",
+        "ساعت برگزاری مسابقه",
+        "ساعت بازی",
+        "تاریخ برگزاری دیدار",
+        "هفته لیگ برتر",
+        "تیم ملی ایران",
+        "تیم ملی فوتبال ایران",
+        "بازی تیم ملی",
+        "مسابقات تیم ملی",
+        "جام ملت های آسیا",
+        "جام ملت‌های آسیا",
+        "انتخابی جام جهانی"
+    ],
+
+    "بازار و سرمایه": [
+        "قیمت دلار",
+        "نرخ دلار",
+        "قیمت ارز",
+        "نرخ ارز",
+        "قیمت یورو",
+        "قیمت طلا",
+        "قیمت سکه",
+        "نرخ سکه",
+        "قیمت طلای ۱۸ عیار",
+        "قیمت طلای ۱۸عیار",
+        "بازار طلا",
+        "بازار ارز",
+        "بازار سکه",
+        "شاخص بورس",
+        "بورس تهران",
+        "بازار سرمایه",
+        "عرضه اولیه",
+        "قیمت بیت کوین",
+        "قیمت بیت‌کوین",
+        "قیمت تتر",
+        "بازار رمزارز",
+        "بازار رمز ارز"
     ],
 
     "وام و تسهیلات": [
-        "وام", "تسهیلات", "وام ازدواج",
-        "وام مسکن", "وام فرزندآوری",
-        "ثبت نام وام", "شرایط دریافت وام",
-        "وام اشتغال", "وام ضروری",
-        "وام بانکی", "تسهیلات بانکی"
-    ],
-
-    "فرصت‌های اقتصادی": [
-        "مزایده", "مناقصه", "سرمایه گذاری",
-        "فرصت سرمایه گذاری", "عرضه اولیه",
-        "تسهیلات کسب و کار", "کارآفرینی"
+        "وام ازدواج",
+        "وام فرزندآوری",
+        "وام مسکن",
+        "وام اشتغال",
+        "وام ضروری",
+        "وام بانکی",
+        "تسهیلات بانکی",
+        "ثبت نام وام",
+        "ثبت‌نام وام",
+        "شرایط دریافت وام",
+        "آغاز ثبت نام وام",
+        "آغاز ثبت‌نام وام"
     ]
 }
 
-SOURCE_CATEGORY_MAP = {
-    "ورزش": "ورزش",
-    "استخدام": "استخدام و شغل",
-    "خودرو": "خودرو و ثبت نام",
-    "بازار و سرمایه": "بازار و سرمایه",
-    "بازار و اقتصاد": "بازار و سرمایه",
-    "اقتصاد": "بازار و سرمایه",
-    "اخبار محلی و تعطیلی‌ها": "تعطیلی و اطلاعیه‌ها",
-    "تعطیلی": "تعطیلی و اطلاعیه‌ها",
-    "وام و تسهیلات": "وام و تسهیلات"
-}
 
 ACTION_WORDS = [
     "ثبت نام", "ثبت‌نام", "سامانه", "درخواست",
     "نام نویسی", "نام‌نویسی", "مشاهده شرایط",
     "شرایط استخدام", "ورود به سامانه", "خرید خودرو",
-    "دریافت وام", "فرم ثبت نام", "فرم ثبت‌نام"
+    "دریافت وام", "فرم ثبت نام", "فرم ثبت‌نام",
+    "شرکت در مزایده", "ورود به مزایده",
+    "دریافت اسناد", "ارسال پیشنهاد"
+]
+
+
+OFFICIAL_JOB_ORGANIZATIONS = [
+    "بانک", "وزارت آموزش و پرورش", "آموزش و پرورش",
+    "وزارت بهداشت", "دانشگاه علوم پزشکی",
+    "وزارت علوم", "دانشگاه", "بیمارستان",
+    "اورژانس", "نیروی انتظامی", "فراجا",
+    "پلیس", "ارتش", "نیروی زمینی ارتش",
+    "سپاه", "وزارت دفاع", "شهرداری",
+    "سازمان دولتی", "دستگاه اجرایی",
+    "وزارتخانه", "سازمان سنجش"
 ]
 
 
@@ -118,34 +249,52 @@ def clean_text(value):
     return re.sub(r"\s+", " ", value).strip()
 
 
+def normalize_text(value):
+    value = (value or "").lower()
+    value = value.replace("ي", "ی").replace("ك", "ک")
+    value = value.replace("‌", " ")
+    value = re.sub(r"\s+", " ", value)
+    return value.strip()
+
+
+def contains_any(text, words):
+    normalized = normalize_text(text)
+    return any(normalize_text(word) in normalized for word in words)
+
 
 def is_complete_job_post(text):
-    text = text.lower()
+    text = normalize_text(text)
 
-    # وجود محل مشخص استخدام
-    locations = [
-        "تهران", "مشهد", "اصفهان", "شیراز", "تبریز",
-        "کرج", "قم", "اهواز", "رشت", "کرمانشاه",
-        "ارومیه", "یزد", "زنجان", "قزوین", "همدان",
-        "سنندج", "گرگان", "ساری", "بندرعباس", "بوشهر",
-        "خرم آباد", "ایلام", "اردبیل", "بیرجند",
-        "زاهدان", "سمنان", "شهرکرد", "یاسوج",
-        "نوشهر", "کاشان", "دزفول", "آبادان",
-        "استان تهران", "استان خراسان", "استان اصفهان",
-        "استان فارس", "استان آذربایجان"
+    has_organization = contains_any(
+        text, OFFICIAL_JOB_ORGANIZATIONS
+    )
+
+    location_patterns = [
+        r"استان\s+[\u0600-\u06FF]+",
+        r"شهرستان\s+[\u0600-\u06FF]+",
+        r"شهر\s+[\u0600-\u06FF]+",
+        r"محل\s+خدمت\s*[:：]?\s*[\u0600-\u06FF]+",
+        r"محل\s+استخدام\s*[:：]?\s*[\u0600-\u06FF]+",
+        r"سراسر\s+کشور",
+        r"تمام\s+کشور"
     ]
 
-    has_location = any(city in text for city in locations)
+    has_location = any(
+        re.search(pattern, text)
+        for pattern in location_patterns
+    )
 
-    # وجود مهلت یا تاریخ پایان
     deadline_patterns = [
-        r"مهلت.{0,30}(ثبت.?نام|ارسال|درخواست|رزومه)",
+        r"مهلت.{0,50}(ثبت.?نام|ارسال|درخواست|رزومه)",
         r"آخرین مهلت",
         r"تا تاریخ",
         r"تا روز",
         r"تا پایان",
         r"مهلت ارسال",
-        r"مهلت ثبت"
+        r"مهلت ثبت",
+        r"پایان مهلت",
+        r"مهلت نام نویسی",
+        r"مهلت نام‌نویسی"
     ]
 
     has_deadline = any(
@@ -153,7 +302,6 @@ def is_complete_job_post(text):
         for pattern in deadline_patterns
     )
 
-    # وجود روش اقدام
     application_patterns = [
         "ارسال رزومه",
         "ارسال درخواست",
@@ -168,48 +316,255 @@ def is_complete_job_post(text):
         "فرم استخدام",
         "لینک ثبت نام",
         "لینک ثبت‌نام",
-        "درخواست استخدام"
+        "درخواست استخدام",
+        "سامانه جذب",
+        "سایت سازمان"
     ]
 
-    has_application_method = any(
-        phrase in text for phrase in application_patterns
+    has_application_method = contains_any(
+        text, application_patterns
     )
 
-    return has_location and has_deadline and has_application_method
+    return (
+        has_organization
+        and has_location
+        and has_deadline
+        and has_application_method
+    )
+
+
+def is_valid_car_announcement(text):
+    text = normalize_text(text)
+
+    automakers = [
+        "ایران خودرو", "ایران‌خودرو",
+        "سایپا", "بهمن موتور", "کرمان موتور",
+        "مدیران خودرو", "فردا موتور",
+        "ایران خودرو دیزل", "سایپا دیزل"
+    ]
+
+    sales_terms = [
+        "فروش فوری", "پیش فروش", "پیش‌فروش",
+        "ثبت نام", "ثبت‌نام", "طرح فروش",
+        "قرعه کشی", "قرعه‌کشی",
+        "فروش فوق العاده", "فروش فوق‌العاده",
+        "فروش نقدی", "فروش اقساطی"
+    ]
+
+    return (
+        contains_any(text, automakers)
+        and contains_any(text, sales_terms)
+    )
+
+
+def is_valid_auction(text):
+    text = normalize_text(text)
+
+    has_auction = contains_any(
+        text, ["مزایده", "مناقصه"]
+    )
+
+    has_official_context = contains_any(
+        text,
+        [
+            "دولتی", "سازمان", "اداره کل",
+            "وزارت", "شهرداری", "بانک",
+            "شرکت دولتی", "دستگاه اجرایی",
+            "ستاد ایران", "setadiran.ir",
+            "سامانه تدارکات الکترونیکی دولت"
+        ]
+    )
+
+    return has_auction and has_official_context
+
+
+def is_confirmed_closure(text):
+    text = normalize_text(text)
+
+    confirmed_terms = [
+        "تعطیل اعلام شد",
+        "تعطیل خواهند بود",
+        "تعطیل است",
+        "تعطیل هستند",
+        "تعطیلی اعلام شد",
+        "غیرحضوری اعلام شد",
+        "غیرحضوری خواهند بود",
+        "فعالیت حضوری لغو شد",
+        "فعالیت مدارس لغو شد",
+        "فعالیت دانشگاه لغو شد",
+        "با تصمیم استانداری",
+        "طبق اعلام استانداری",
+        "روابط عمومی اعلام کرد",
+        "آموزش و پرورش اعلام کرد",
+        "استانداری اعلام کرد"
+    ]
+
+    location_patterns = [
+        r"استان\s+[\u0600-\u06FF]+",
+        r"شهرستان\s+[\u0600-\u06FF]+",
+        r"شهر\s+[\u0600-\u06FF]+",
+        r"در\s+[\u0600-\u06FF]+\s+تعطیل",
+        r"مدارس\s+[\u0600-\u06FF]+\s+تعطیل",
+        r"تمام\s+کشور",
+        r"سراسر\s+کشور"
+    ]
+
+    has_location = any(
+        re.search(pattern, text)
+        for pattern in location_patterns
+    )
+
+    date_patterns = [
+        r"امروز",
+        r"فردا",
+        r"روز\s+شنبه|یکشنبه|دوشنبه|سه شنبه|چهارشنبه|پنجشنبه|جمعه",
+        r"\d{1,2}\s+(?:آذر|دی|بهمن|اسفند|فروردین|اردیبهشت|خرداد|تیر|مرداد|شهریور|مهر|آبان)"
+    ]
+
+    has_date = any(
+        re.search(pattern, text)
+        for pattern in date_patterns
+    )
+
+    return (
+        contains_any(text, confirmed_terms)
+        and has_location
+        and has_date
+    )
+
+
+def is_important_sports_news(text):
+    text = normalize_text(text)
+
+    sport_terms = [
+        "فوتبال", "والیبال", "بسکتبال", "کشتی",
+        "فوتسال", "تنیس", "لیگ برتر",
+        "تیم ملی", "جام جهانی", "جام ملت‌ها",
+        "جام ملت های آسیا", "المپیک"
+    ]
+
+    important_terms = [
+        "نتیجه نهایی", "نتیجه بازی", "نتیجه دیدار",
+        "با نتیجه", "به برتری رسید", "مساوی شد",
+        "شکست داد", "جدول رده بندی", "جدول رده‌بندی",
+        "رده بندی لیگ برتر", "رده‌بندی لیگ برتر",
+        "برنامه مسابقات", "برنامه بازی ها",
+        "برنامه بازی‌ها", "ساعت بازی",
+        "زمان برگزاری مسابقه", "ساعت برگزاری مسابقه",
+        "تاریخ برگزاری دیدار", "انتقال رسمی بازیکن",
+        "رسماً به تیم پیوست", "قرارداد رسمی بازیکن",
+        "تمدید قرارداد بازیکن", "بازی تیم ملی",
+        "مسابقات تیم ملی", "انتخابی جام جهانی"
+    ]
+
+    return (
+        contains_any(text, sport_terms)
+        and contains_any(text, important_terms)
+    )
 
 
 def classify(title, summary="", source_category=""):
-    text = (title + " " + summary).lower()
+    text = normalize_text(title + " " + summary)
 
-    if any(word in text for word in BLOCK_WORDS):
+    if not text:
         return None
 
-    category_found = None
+    if contains_any(text, BLOCK_WORDS):
+        return None
 
-    for category, words in CATEGORIES.items():
-        if any(word.lower() in text for word in words):
-            category_found = category
-            break
+    if contains_any(
+        text,
+        [
+            "استخدام", "جذب نیرو", "آزمون استخدامی",
+            "فرصت شغلی", "شرایط استخدام",
+            "آگهی استخدام", "جذب کارمند",
+            "دعوت به همکاری"
+        ]
+    ):
+        if is_complete_job_post(text):
+            return "استخدام و شغل"
 
-    if category_found is None:
-        source_category = source_category.strip()
+        print("[حذف آگهی استخدام ناقص]", title)
+        return None
 
-        for source_name, category in SOURCE_CATEGORY_MAP.items():
-            if source_name in source_category:
-                category_found = category
-                break
+    if contains_any(
+        text,
+        [
+            "تعطیلی مدارس", "تعطیلی مدرسه",
+            "تعطیلی دانشگاه", "تعطیلی ادارات",
+            "تعطیلی بانک", "مدارس تعطیل",
+            "دانشگاه تعطیل", "غیرحضوری",
+            "غیر حضوری", "آموزش مجازی",
+            "تعطیلی فردا", "تعطیلی امروز",
+            "تعطیلی استان", "تعطیلی شهرستان",
+            "تغییر ساعت کاری", "دورکاری ادارات"
+        ]
+    ):
+        if is_confirmed_closure(text):
+            return "تعطیلی و اطلاعیه‌ها"
 
-    if category_found == "استخدام و شغل":
-        if not is_complete_job_post(text):
-            print("[حذف آگهی استخدام ناقص]", title)
-            return None
+        print("[حذف تعطیلی بدون تأیید، تاریخ یا محدوده]", title)
+        return None
 
-    return category_found
+    if contains_any(
+        text,
+        [
+            "فروش فوری", "پیش فروش", "پیش‌فروش",
+            "ثبت نام خودرو", "ثبت‌نام خودرو",
+            "قرعه کشی خودرو", "قرعه‌کشی خودرو",
+            "طرح فروش خودرو", "فروش محصولات"
+        ]
+    ):
+        if is_valid_car_announcement(text):
+            return "خودرو و ثبت نام"
+
+        print("[حذف خبر خودروی غیررسمی یا نامعتبر]", title)
+        return None
+
+    if contains_any(text, ["مزایده", "مناقصه"]):
+        if is_valid_auction(text):
+            return "مزایده و مناقصه"
+
+        print("[حذف مزایده بدون نشانه منبع رسمی]", title)
+        return None
+
+    if is_important_sports_news(text):
+        return "ورزش"
+
+    if contains_any(
+        text,
+        [
+            "قیمت دلار", "نرخ دلار", "قیمت ارز",
+            "نرخ ارز", "قیمت یورو", "قیمت طلا",
+            "قیمت سکه", "نرخ سکه", "بازار طلا",
+            "بازار ارز", "بازار سکه", "شاخص بورس",
+            "بورس تهران", "بازار سرمایه",
+            "عرضه اولیه", "قیمت بیت کوین",
+            "قیمت بیت‌کوین", "قیمت تتر",
+            "بازار رمزارز", "بازار رمز ارز"
+        ]
+    ):
+        return "بازار و سرمایه"
+
+    if contains_any(
+        text,
+        [
+            "وام ازدواج", "وام فرزندآوری",
+            "وام مسکن", "وام اشتغال",
+            "وام ضروری", "وام بانکی",
+            "تسهیلات بانکی", "ثبت نام وام",
+            "ثبت‌نام وام", "شرایط دریافت وام"
+        ]
+    ):
+        return "وام و تسهیلات"
+
+    return None
+
 
 def extract_action_link(entry):
     possible_fields = []
 
-    for field in ("content", "summary_detail", "description"):
+    for field in ("content", "summary_detail", "description", "summary"):
         value = entry.get(field)
 
         if isinstance(value, list):
@@ -231,11 +586,11 @@ def extract_action_link(entry):
         )
 
         for url, anchor_text in links:
-            anchor_text = clean_text(anchor_text)
+            anchor_text = normalize_text(clean_text(anchor_text))
 
             if (
                 url.startswith("https://")
-                and any(word in anchor_text for word in ACTION_WORDS)
+                and contains_any(anchor_text, ACTION_WORDS)
             ):
                 return url
 
@@ -336,57 +691,49 @@ def poll_once():
                 link = entry.get("link", "").strip()
 
                 summary = clean_text(
-                    entry.get("summary", "") or
-                    entry.get("description", "")
+                    entry.get("summary", "")
+                    or entry.get("description", "")
                 )
 
                 if not title or not link:
                     continue
-from datetime import datetime, timezone, timedelta
-                
-fingerprint = hashlib.sha256(
-    (source["url"] + link + title).encode("utf-8")
-).hexdigest()
 
-exists = conn.execute(
-    "SELECT 1 FROM items WHERE id = ?",
-    (fingerprint,)
-).fetchone()
+                fingerprint = hashlib.sha256(
+                    (source["url"] + link + title).encode("utf-8")
+                ).hexdigest()
 
-if exists:
-    print("[خبر تکراری - همان منبع]", title)
-    continue
+                exists = conn.execute(
+                    "SELECT 1 FROM items WHERE id = ?",
+                    (fingerprint,)
+                ).fetchone()
 
-normalized_title = re.sub(
-    r"[^\w\s]", "", title.lower()
-)
-normalized_title = re.sub(r"\s+", " ", normalized_title).strip()
+                if exists:
+                    print("[خبر تکراری - همان منبع]", title)
+                    continue
 
-cutoff = (
-    datetime.now(timezone.utc) - timedelta(days=3)
-).isoformat()
+                normalized_title = normalize_text(title)
 
-recent_items = conn.execute(
-    "SELECT title FROM items WHERE published >= ?",
-    (cutoff,)
-).fetchall()
+                cutoff = (
+                    datetime.now(timezone.utc) - timedelta(days=3)
+                ).isoformat()
 
-duplicate = False
+                recent_items = conn.execute(
+                    "SELECT title FROM items WHERE published >= ?",
+                    (cutoff,)
+                ).fetchall()
 
-for old_item in recent_items:
-    old_title = re.sub(
-        r"[^\w\s]", "", (old_item[0] or "").lower()
-    )
-    old_title = re.sub(r"\s+", " ", old_title).strip()
+                duplicate = False
 
-    if normalized_title == old_title:
-        duplicate = True
-        break
+                for old_item in recent_items:
+                    old_title = normalize_text(old_item[0] or "")
 
-if duplicate:
-    print("[خبر تکراری - منابع مختلف]", title)
-    continue
-    
+                    if normalized_title == old_title:
+                        duplicate = True
+                        break
+
+                if duplicate:
+                    print("[خبر تکراری - منابع مختلف]", title)
+                    continue
 
                 category = classify(
                     title,
@@ -400,31 +747,30 @@ if duplicate:
 
                 print(f"[خبر مناسب - {category}] {title}")
 
-                if PUBLISH_ENABLED:
-                    action_link = extract_action_link(entry)
-
-                    message = (
-                        f"📌 {category}\n\n"
-                        f"📰 {title}\n\n"
-                        f"{summary[:MAX_SUMMARY_LENGTH]}\n\n"
-                    )
-
-                    if action_link:
-                        message += (
-                            f"🔗 لینک اقدام و ثبت‌نام:\n"
-                            f"{action_link}\n\n"
-                        )
-
-                    message += (
-                        f"📢 کانال رصد فرصت ایران:\n"
-                        f"https://t.me/rasadirann"
-                    )
-
-                    if not send_to_telegram(message):
-                        continue
-
-                else:
+                if not PUBLISH_ENABLED:
                     print("انتشار غیرفعال است؛ خبر ثبت نشد.")
+                    continue
+
+                action_link = extract_action_link(entry)
+
+                message = (
+                    f"📌 {category}\n\n"
+                    f"📰 {title}\n\n"
+                    f"{summary[:MAX_SUMMARY_LENGTH]}\n\n"
+                )
+
+                if action_link:
+                    message += (
+                        f"🔗 لینک اقدام و ثبت‌نام:\n"
+                        f"{action_link}\n\n"
+                    )
+
+                message += (
+                    "📢 کانال رصد فرصت ایران:\n"
+                    "https://t.me/rasadirann"
+                )
+
+                if not send_to_telegram(message):
                     continue
 
                 conn.execute(
@@ -445,14 +791,22 @@ if duplicate:
                 conn.commit()
 
         except Exception as error:
-            print("خطا در منبع", source.get("name"), ":", error)
+            print(
+                "خطا در منبع",
+                source.get("name"),
+                ":",
+                error
+            )
 
     conn.close()
 
 
 if __name__ == "__main__":
     print("سامانه رصد فرصت ایران آغاز شد.")
-    print("انتشار خودکار:", "فعال" if PUBLISH_ENABLED else "غیرفعال")
+    print(
+        "انتشار خودکار:",
+        "فعال" if PUBLISH_ENABLED else "غیرفعال"
+    )
 
     if TEST_TELEGRAM_ON_START:
         print("ارسال پیام آزمایشی...")
