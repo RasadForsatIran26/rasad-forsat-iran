@@ -118,24 +118,93 @@ def clean_text(value):
     return re.sub(r"\s+", " ", value).strip()
 
 
+
+def is_complete_job_post(text):
+    text = text.lower()
+
+    # وجود محل مشخص استخدام
+    locations = [
+        "تهران", "مشهد", "اصفهان", "شیراز", "تبریز",
+        "کرج", "قم", "اهواز", "رشت", "کرمانشاه",
+        "ارومیه", "یزد", "زنجان", "قزوین", "همدان",
+        "سنندج", "گرگان", "ساری", "بندرعباس", "بوشهر",
+        "خرم آباد", "ایلام", "اردبیل", "بیرجند",
+        "زاهدان", "سمنان", "شهرکرد", "یاسوج",
+        "نوشهر", "کاشان", "دزفول", "آبادان",
+        "استان تهران", "استان خراسان", "استان اصفهان",
+        "استان فارس", "استان آذربایجان"
+    ]
+
+    has_location = any(city in text for city in locations)
+
+    # وجود مهلت یا تاریخ پایان
+    deadline_patterns = [
+        r"مهلت.{0,30}(ثبت.?نام|ارسال|درخواست|رزومه)",
+        r"آخرین مهلت",
+        r"تا تاریخ",
+        r"تا روز",
+        r"تا پایان",
+        r"مهلت ارسال",
+        r"مهلت ثبت"
+    ]
+
+    has_deadline = any(
+        re.search(pattern, text)
+        for pattern in deadline_patterns
+    )
+
+    # وجود روش اقدام
+    application_patterns = [
+        "ارسال رزومه",
+        "ارسال درخواست",
+        "ثبت نام در سامانه",
+        "ثبت‌نام در سامانه",
+        "مراجعه به سایت",
+        "مراجعه حضوری",
+        "تماس با شماره",
+        "شماره تماس",
+        "آدرس ایمیل",
+        "پست الکترونیکی",
+        "فرم استخدام",
+        "لینک ثبت نام",
+        "لینک ثبت‌نام",
+        "درخواست استخدام"
+    ]
+
+    has_application_method = any(
+        phrase in text for phrase in application_patterns
+    )
+
+    return has_location and has_deadline and has_application_method
+
+
 def classify(title, summary="", source_category=""):
     text = (title + " " + summary).lower()
 
     if any(word in text for word in BLOCK_WORDS):
         return None
 
+    category_found = None
+
     for category, words in CATEGORIES.items():
         if any(word.lower() in text for word in words):
-            return category
+            category_found = category
+            break
 
-    source_category = source_category.strip()
+    if category_found is None:
+        source_category = source_category.strip()
 
-    for source_name, category in SOURCE_CATEGORY_MAP.items():
-        if source_name in source_category:
-            return category
+        for source_name, category in SOURCE_CATEGORY_MAP.items():
+            if source_name in source_category:
+                category_found = category
+                break
 
-    return None
+    if category_found == "استخدام و شغل":
+        if not is_complete_job_post(text):
+            print("[حذف آگهی استخدام ناقص]", title)
+            return None
 
+    return category_found
 
 def extract_action_link(entry):
     possible_fields = []
