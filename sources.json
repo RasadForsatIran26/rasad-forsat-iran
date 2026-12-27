@@ -1,45 +1,1293 @@
 
-[
-  {
-    "name": "پول نیوز - بازارهای مالی",
-    "url": "https://poollnews.ir/category/بازارهای-مالی/feed/",
-    "enabled": true,
-    "category": "بازار و سرمایه"
-  },
-  {
-    "name": "پول نیوز - خودرو",
-    "url": "https://poollnews.ir/category/صنعت-و-تجارت/خودرو/feed/",
-    "enabled": true,
-    "category": "خودرو"
-  },
-  {
-    "name": "پول نیوز - ورزش",
-    "url": "https://poollnews.ir/category/ورزشی/feed/",
-    "enabled": true,
-    "category": "ورزش"
-  },
-  {
-    "name": "صبح ساحل - استخدام",
-    "url": "https://sobhesahelnews.ir/rss/category/estekhdam.xml",
-    "enabled": true,
-    "category": "استخدام"
-  },
-  {
-    "name": "صبح ساحل - اقتصاد",
-    "url": "https://sobhesahelnews.ir/rss/category/Economy.xml",
-    "enabled": true,
-    "category": "بازار و اقتصاد"
-  },
-  {
-    "name": "صبح ساحل - شهرستان‌ها",
-    "url": "https://sobhesahelnews.ir/rss/category/Local-News.xml",
-    "enabled": true,
-    "category": "اخبار محلی و تعطیلی‌ها"
-  },
-  {
-    "name": "صبح ساحل - ورزش",
-    "url": "https://sobhesahelnews.ir/rss/category/sport.xml",
-    "enabled": true,
-    "category": "ورزش"
-  }
+import os
+import re
+import json
+import time
+import html
+import hashlib
+import sqlite3
+import logging
+import threading
+import uuid
+from datetime import datetime, timezone, timedelta
+from difflib import SequenceMatcher
+from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode, urljoin
+
+import requests
+import feedparser
+
+# ============================================================
+# ADARPANA NEWS ENGINE
+# ============================================================
+
+APP_NAME = "AdrapanaNews"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SOURCES_FILE = os.getenv("SOURCES_FILE", os.path.join(BASE_DIR, "sources.json"))
+DB_PATH = os.getenv("DATABASE_PATH", os.path.join(BASE_DIR, "rasad.db"))
+
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHANNEL = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
+RUBIKA_TOKEN = os.getenv("RUBIKA_BOT_TOKEN", "").strip()
+RUBIKA_CHANNEL = os.getenv("RUBIKA_CHANNEL_ID", "").strip()
+
+POLL_SECONDS = max(120, int(os.getenv("POLL_SECONDS", "300")))
+PUBLISH_ENABLED = os.getenv("PUBLISH_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+TEST_ON_START = os.getenv("TEST_ON_START", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+MAX_ITEMS_PER_SOURCE = 30
+MAX_POSTS_PER_CYCLE = 2
+MAX_POSTS_PER_DAY = 6
+MAX_NEWS_AGE_HOURS = 72
+MAX_FUTURE_SKEW_HOURS = 6
+MAX_SUMMARY_LENGTH = 1000
+MAX_MESSAGE_LENGTH = 3500
+MAX_RETRIES = 8
+RETRY_BASE_SECONDS = 300
+RETRY_MAX_SECONDS = 21600
+REQUEST_TIMEOUT = (8, 20)
+IRAN_TZ = timezone(timedelta(hours=3, minutes=30))
+
+TELEGRAM_LINK = "https://t.me/rasadirann"
+RUBIKA_LINK = "https://rubika.ir/AdrapanaToday"
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s | %(levelname)s | %(message)s"
+)
+log = logging.getLogger(APP_NAME)
+
+SESSION = requests.Session()
+SESSION.headers.update({
+    "User-Agent": "AdrapanaNewsBot/2.0",
+    "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.8"
+})
+
+# ============================================================
+# دسته‌بندی اخبار
+# ============================================================
+
+CATEGORY_KEYWORDS = {
+    "خودرو و ثبت‌نام": [
+        "ایران خودرو", "ایران‌خودرو", "سایپا", "بهمن موتور", "کرمان موتور",
+        "مدیران خودرو", "فردا موتور", "ثبت نام خودرو", "ثبت‌نام خودرو",
+        "فروش فوری", "پیش فروش", "پیش‌فروش", "قرعه کشی", "قرعه‌کشی",
+        "طرح فروش خودرو", "سامانه فروش خودرو"
+    ],
+    "مزایده و مناقصه": [
+        "مزایده", "مناقصه", "سامانه تدارکات الکترونیکی دولت", "ستاد ایران"
+    ],
+    "استخدام و فرصت شغلی": [
+        "استخدام", "جذب نیرو", "آزمون استخدامی", "فرصت شغلی", "آگهی استخدام",
+        "دعوت به همکاری", "جذب کارمند", "جذب نیروی انسانی", "آزمون جذب"
+    ],
+    "وام و تسهیلات": [
+        "وام ازدواج", "وام فرزندآوری", "وام مسکن", "وام ودیعه", "وام مستاجری",
+        "وام اشتغال", "وام ضروری", "تسهیلات بانکی", "تسهیلات قرض الحسنه",
+        "تسهیلات قرض‌الحسنه", "ثبت نام وام", "ثبت‌نام وام", "وام رسالت"
+    ],
+    "یارانه و کالابرگ": [
+        "یارانه", "کالابرگ", "دهک بندی", "دهک‌بندی", "اعتراض دهک",
+        "یارانه نقدی", "یارانه معیشتی", "مستمری مددجویان", "کمیته امداد", "بهزیستی"
+    ],
+    "مالیات": [
+        "مالیات", "اظهارنامه مالیاتی", "سامانه مودیان", "سامانه مؤدیان",
+        "ارزش افزوده", "مالیات حقوق", "پرونده مالیاتی", "کارتخوان مالیاتی"
+    ],
+    "بیمه و تأمین اجتماعی": [
+        "تامین اجتماعی", "تأمین اجتماعی", "بیمه بیکاری", "سوابق بیمه",
+        "بازنشستگی", "حق بیمه", "بیمه سلامت", "دفترچه بیمه"
+    ],
+    "مدارس و دانشگاه": [
+        "ثبت نام مدارس", "ثبت‌نام مدارس", "ثبت نام دانشگاه", "ثبت‌نام دانشگاه",
+        "آزمون سراسری", "کنکور", "آزمون دکتری", "آزمون کارشناسی ارشد",
+        "سازمان سنجش", "هدایت تحصیلی", "پیش ثبت نام مدرسه", "پیش‌ثبت‌نام مدرسه"
+    ],
+    "تعطیلی و اطلاعیه‌ها": [
+        "تعطیلی مدارس", "تعطیلی دانشگاه", "تعطیلی ادارات", "تعطیلی بانک",
+        "غیرحضوری شدن مدارس", "مدارس غیرحضوری", "تغییر ساعت کاری ادارات", "دورکاری ادارات"
+    ],
+    "بازار و سرمایه": [
+        "قیمت دلار", "نرخ دلار", "قیمت ارز", "نرخ ارز", "قیمت یورو", "قیمت طلا",
+        "قیمت سکه", "نرخ سکه", "شاخص بورس", "بورس تهران", "عرضه اولیه",
+        "قیمت بیت کوین", "قیمت بیت‌کوین", "قیمت تتر", "بازار سرمایه"
+    ],
+    "کارت سوخت و انرژی": [
+        "کارت سوخت", "سهمیه بنزین", "سهمیه سوخت", "قیمت بنزین", "نرخ بنزین",
+        "ثبت نام کارت سوخت", "ثبت‌نام کارت سوخت", "شرکت ملی پخش"
+    ],
+    "خدمات اینترنتی و ثبت‌نام": [
+        "ثبت احوال", "ثبت‌احوال", "سامانه ثنا", "ابلاغیه الکترونیک",
+        "تعویض پلاک", "نوبت دهی", "نوبت‌دهی", "سامانه ملی", "ثبت نام اینترنتی",
+        "ثبت‌نام اینترنتی", "درگاه ملی خدمات"
+    ],
+    "ورزش": [
+        "نتیجه بازی", "نتیجه دیدار", "جدول لیگ برتر", "جدول رده بندی", "جدول رده‌بندی",
+        "برنامه مسابقات", "برنامه بازی ها", "برنامه بازی‌ها", "انتقال رسمی بازیکن",
+        "قرارداد رسمی بازیکن", "تیم ملی ایران"
+    ]
+}
+
+SOURCE_CATEGORY_HINTS = {
+    "استخدام": "استخدام و فرصت شغلی",
+    "خودرو": "خودرو و ثبت‌نام",
+    "مزایده": "مزایده و مناقصه",
+    "مناقصه": "مزایده و مناقصه",
+    "وام": "وام و تسهیلات",
+    "یارانه": "یارانه و کالابرگ",
+    "کالابرگ": "یارانه و کالابرگ",
+    "مالیات": "مالیات",
+    "بیمه": "بیمه و تأمین اجتماعی",
+    "مدرسه": "مدارس و دانشگاه",
+    "دانشگاه": "مدارس و دانشگاه",
+    "تعطیلی": "تعطیلی و اطلاعیه‌ها",
+    "ورزش": "ورزش",
+    "بازار": "بازار و سرمایه",
+    "اقتصاد": "بازار و سرمایه",
+    "سوخت": "کارت سوخت و انرژی"
+}
+
+BLOCK_PHRASES = [
+    "تبلیغات انتخاباتی", "حمله نظامی", "درگیری مسلحانه", "قاچاق مواد مخدر",
+    "مشروبات الکلی", "کشف مواد مخدر", "حادثه مرگبار", "جان باخت", "کشته شد",
+    "مجروح شد", "مصدوم شد", "ترور", "کودتا"
 ]
+
+
+def now_utc():
+    return datetime.now(timezone.utc)
+
+
+def now_iran():
+    return now_utc().astimezone(IRAN_TZ)
+
+
+def clean_text(value):
+    value = html.unescape(str(value or ""))
+    value = re.sub(r"<[^>]*>", " ", value)
+    value = re.sub(r"\s+", " ", value)
+    return value.strip()
+
+
+def normalize_text(value):
+    value = clean_text(value).lower()
+    value = value.replace("ي", "ی").replace("ك", "ک")
+    value = value.replace("‌", " ").replace("ـ", "")
+    value = re.sub(r"[\u064B-\u065F]", "", value)
+    value = re.sub(r"\s+", " ", value)
+    return value.strip()
+
+
+def contains_any(text, words):
+    normalized = normalize_text(text)
+    return any(normalize_text(word) in normalized for word in words)
+
+
+def canonical_url(url):
+    parsed = urlparse(str(url).strip())
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return ""
+    ignored = {
+        "utm_source", "utm_medium", "utm_campaign", "utm_term",
+        "utm_content", "fbclid", "gclid", "ref"
+    }
+    query = [
+        (k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+        if k.lower() not in ignored
+    ]
+    return urlunparse((
+        parsed.scheme.lower(),
+        parsed.netloc.lower(),
+        parsed.path.rstrip("/"),
+        "",
+        urlencode(query),
+        ""
+    ))
+
+
+def make_item_id(link, title):
+    # آدرس منبع RSS در شناسه خبر دخالت ندارد.
+    raw = canonical_url(link) or normalize_text(title)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def get_published(entry):
+    parsed = (
+        entry.get("published_parsed")
+        or entry.get("updated_parsed")
+        or entry.get("created_parsed")
+    )
+    if parsed:
+        try:
+            return datetime(*parsed[:6], tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def is_within_window(published):
+    if published is None:
+        return False
+    age = now_utc() - published
+    return timedelta(0) <= age <= timedelta(hours=MAX_NEWS_AGE_HOURS)
+
+
+def format_date(published):
+    if not published:
+        return "تاریخ انتشار در منبع مشخص نشده"
+    return published.astimezone(IRAN_TZ).strftime("%Y/%m/%d ساعت %H:%M")
+
+
+def classify(title, summary, source_category=""):
+    text = normalize_text(f"{title} {summary}")
+    if not text or contains_any(text, BLOCK_PHRASES):
+        return None
+
+    for category, words in CATEGORY_KEYWORDS.items():
+        if contains_any(text, words):
+            if category == "خودرو و ثبت‌نام":
+                brand = contains_any(text, [
+                    "ایران خودرو", "ایران‌خودرو", "سایپا", "بهمن موتور",
+                    "کرمان موتور", "مدیران خودرو", "فردا موتور"
+                ])
+                action = contains_any(text, [
+                    "فروش", "ثبت نام", "ثبت‌نام", "پیش فروش",
+                    "پیش‌فروش", "قرعه کشی", "قرعه‌کشی"
+                ])
+                if not (brand and action):
+                    return None
+
+            if category == "تعطیلی و اطلاعیه‌ها":
+                if not is_confirmed_closure(text):
+                    return None
+
+            return category
+
+    hint = normalize_text(source_category)
+    for key, category in SOURCE_CATEGORY_HINTS.items():
+        if normalize_text(key) in hint and contains_any(text, CATEGORY_KEYWORDS[category]):
+            return category
+
+    return None
+
+
+def is_confirmed_closure(text):
+    text = normalize_text(text)
+    confirmed = contains_any(text, [
+        "تعطیل اعلام شد", "تعطیل خواهند بود", "تعطیلی اعلام شد",
+        "غیرحضوری اعلام شد", "فعالیت حضوری لغو شد",
+        "با تصمیم استانداری", "طبق اعلام استانداری",
+        "استانداری اعلام کرد", "آموزش و پرورش اعلام کرد"
+    ])
+    has_date = contains_any(text, [
+        "امروز", "فردا", "شنبه", "یکشنبه", "دوشنبه",
+        "سه شنبه", "چهارشنبه", "پنجشنبه", "جمعه"
+    ]) or bool(re.search(
+        r"\d{1,2}\s*(?:آذر|دی|بهمن|اسفند|فروردین|اردیبهشت|خرداد|تیر|مرداد|شهریور|مهر|آبان)",
+        text
+    ))
+    has_place = contains_any(text, [
+        "استان", "شهرستان", "شهر", "سراسر کشور", "تمام کشور"
+    ])
+    return confirmed and has_date and has_place
+
+
+# ============================================================
+# بررسی منابع
+# ============================================================
+
+def validate_sources():
+    if not os.path.exists(SOURCES_FILE):
+        raise FileNotFoundError(f"فایل منابع پیدا نشد: {SOURCES_FILE}")
+
+    with open(SOURCES_FILE, "r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    if not isinstance(data, list):
+        raise ValueError("ساختار sources.json باید فهرست باشد.")
+
+    result = []
+    seen = set()
+
+    for obj in data:
+        if not isinstance(obj, dict) or not obj.get("enabled", False):
+            continue
+
+        url = str(obj.get("url", "")).strip()
+        parsed = urlparse(url)
+
+        if parsed.scheme != "https" or not parsed.hostname:
+            log.warning(
+                "منبع با نشانی نامعتبر نادیده گرفته شد: %s",
+                obj.get("name", "بدون نام")
+            )
+            continue
+
+        if url in seen:
+            continue
+
+        seen.add(url)
+
+        result.append({
+            "name": clean_text(obj.get("name", parsed.hostname)),
+            "url": url,
+            "category": clean_text(obj.get("category", "")),
+            "trust": clean_text(obj.get("trust", "media"))
+        })
+
+    return result
+
+
+# ============================================================
+# دیتابیس و مهاجرت امن
+# ============================================================
+
+def db_connect():
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS items (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL DEFAULT '',
+            link TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT '',
+            source_url TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            published_at TEXT NOT NULL DEFAULT '',
+            message TEXT NOT NULL DEFAULT '',
+            discovered_at TEXT NOT NULL DEFAULT '',
+            telegram_sent INTEGER NOT NULL DEFAULT 0,
+            rubika_sent INTEGER NOT NULL DEFAULT 0,
+            telegram_state TEXT NOT NULL DEFAULT 'pending',
+            rubika_state TEXT NOT NULL DEFAULT 'pending',
+            telegram_attempts INTEGER NOT NULL DEFAULT 0,
+            rubika_attempts INTEGER NOT NULL DEFAULT 0,
+            telegram_next_retry TEXT NOT NULL DEFAULT '',
+            rubika_next_retry TEXT NOT NULL DEFAULT '',
+            sent_at TEXT NOT NULL DEFAULT '',
+            last_error TEXT NOT NULL DEFAULT ''
+        )
+    """)
+
+    existing = {
+        r[1] for r in conn.execute("PRAGMA table_info(items)").fetchall()
+    }
+
+    migrations = {
+        "source_url": "TEXT NOT NULL DEFAULT ''",
+        "summary": "TEXT NOT NULL DEFAULT ''",
+        "message": "TEXT NOT NULL DEFAULT ''",
+        "published_at": "TEXT NOT NULL DEFAULT ''",
+        "discovered_at": "TEXT NOT NULL DEFAULT ''",
+        "telegram_state": "TEXT NOT NULL DEFAULT 'pending'",
+        "rubika_state": "TEXT NOT NULL DEFAULT 'pending'",
+        "telegram_attempts": "INTEGER NOT NULL DEFAULT 0",
+        "rubika_attempts": "INTEGER NOT NULL DEFAULT 0",
+        "telegram_next_retry": "TEXT NOT NULL DEFAULT ''",
+        "rubika_next_retry": "TEXT NOT NULL DEFAULT ''",
+        "sent_at": "TEXT NOT NULL DEFAULT ''",
+        "last_error": "TEXT NOT NULL DEFAULT ''",
+        "telegram_sent": "INTEGER NOT NULL DEFAULT 0",
+        "rubika_sent": "INTEGER NOT NULL DEFAULT 0",
+        "source": "TEXT NOT NULL DEFAULT ''",
+        "category": "TEXT NOT NULL DEFAULT ''",
+        "published": "TEXT NOT NULL DEFAULT ''"
+    }
+
+    for name, definition in migrations.items():
+        if name not in existing:
+            conn.execute(
+                f"ALTER TABLE items ADD COLUMN {name} {definition}"
+            )
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_items_discovered ON items(discovered_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_items_retry ON items(telegram_state, rubika_state)"
+    )
+
+    legacy = conn.execute("""
+        SELECT COUNT(*) FROM items
+        WHERE message='' AND (telegram_sent=0 OR rubika_sent=0)
+    """).fetchone()[0]
+
+    if legacy:
+        conn.execute("""
+            UPDATE items SET
+                telegram_state=CASE WHEN telegram_sent=1 THEN 'sent' ELSE 'uncertain' END,
+                rubika_state=CASE WHEN rubika_sent=1 THEN 'sent' ELSE 'uncertain' END,
+                last_error='نسخه قبلی متن کامل پیام را ذخیره نکرده بود؛ ارسال خودکار برای جلوگیری از پیام ناقص متوقف شد.'
+            WHERE message='' AND (telegram_sent=0 OR rubika_sent=0)
+        """)
+        log.warning(
+            "%d رکورد قدیمی بدون متن کامل، برای جلوگیری از ارسال ناقص متوقف شد.",
+            legacy
+        )
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS runtime_lock (
+            lock_name TEXT PRIMARY KEY,
+            owner TEXT NOT NULL,
+            lease_until TEXT NOT NULL
+        )
+    """)
+
+    conn.commit()
+    return conn
+
+
+def acquire_runtime_lock(conn, owner):
+    now = now_utc().isoformat()
+    lease = (now_utc() + timedelta(minutes=10)).isoformat()
+
+    conn.execute("BEGIN IMMEDIATE")
+
+    row = conn.execute("""
+        SELECT owner, lease_until FROM runtime_lock
+        WHERE lock_name='publisher'
+    """).fetchone()
+
+    if row and row["lease_until"] > now and row["owner"] != owner:
+        conn.rollback()
+        return False
+
+    conn.execute("""
+        INSERT INTO runtime_lock(lock_name,owner,lease_until)
+        VALUES('publisher',?,?)
+        ON CONFLICT(lock_name) DO UPDATE SET
+            owner=excluded.owner,
+            lease_until=excluded.lease_until
+    """, (owner, lease))
+
+    conn.commit()
+    return True
+
+
+def release_runtime_lock(conn, owner):
+    conn.execute(
+        "DELETE FROM runtime_lock WHERE lock_name='publisher' AND owner=?",
+        (owner,)
+    )
+    conn.commit()
+
+
+# ============================================================
+# تشخیص اخبار تکراری
+# ============================================================
+
+def is_duplicate(conn, item_id, title, link):
+    if conn.execute(
+        "SELECT 1 FROM items WHERE id=?",
+        (item_id,)
+    ).fetchone():
+        return True
+
+    canon = canonical_url(link)
+
+    if canon:
+        rows = conn.execute("""
+            SELECT link FROM items
+            WHERE link<>''
+            ORDER BY discovered_at DESC
+            LIMIT 500
+        """).fetchall()
+
+        for row in rows:
+            if canonical_url(row["link"]) == canon:
+                return True
+
+    normalized = normalize_text(title)
+
+    if len(normalized) >= 24:
+        rows = conn.execute("""
+            SELECT title FROM items
+            WHERE discovered_at >= ?
+            ORDER BY discovered_at DESC
+            LIMIT 300
+        """, (
+            (now_utc() - timedelta(days=7)).isoformat(),
+        )).fetchall()
+
+        for row in rows:
+            other = normalize_text(row["title"])
+            if (
+                len(other) >= 24
+                and SequenceMatcher(None, normalized, other).ratio() >= 0.93
+            ):
+                return True
+
+    return False
+
+
+# ============================================================
+# دریافت فیدها
+# ============================================================
+
+def fetch_feed(source):
+    response = SESSION.get(
+        source["url"],
+        timeout=REQUEST_TIMEOUT,
+        allow_redirects=True
+    )
+    response.raise_for_status()
+
+    if len(response.content) > 5_000_000:
+        raise ValueError("حجم فید بیش از حد مجاز است")
+
+    parsed = urlparse(response.url)
+
+    if parsed.scheme != "https":
+        raise ValueError("تغییر مسیر فید به نشانی غیر HTTPS مجاز نیست")
+
+    feed = feedparser.parse(response.content)
+
+    if not feed.entries:
+        log.warning(
+            "فید خبر قابل‌خواندن ندارد: %s",
+            source["name"]
+        )
+
+    return feed
+
+
+def collect_news():
+    candidates = []
+
+    for source in validate_sources():
+        try:
+            log.info("بررسی منبع: %s", source["name"])
+            feed = fetch_feed(source)
+
+            if getattr(feed, "bozo", False):
+                log.warning(
+                    "هشدار در ساختار فید %s: %s",
+                    source["name"],
+                    getattr(feed, "bozo_exception", "")
+                )
+
+            for entry in feed.entries[:MAX_ITEMS_PER_SOURCE]:
+                title = clean_text(entry.get("title", ""))
+                raw_link = str(entry.get("link", "")).strip()
+                link = canonical_url(urljoin(source["url"], raw_link))
+                summary = clean_text(
+                    entry.get("summary", "") or entry.get("description", "")
+                )
+
+                if len(title) < 8 or not link:
+                    continue
+
+                published = get_published(entry)
+
+                # خبر بدون تاریخ معتبر یا خارج از بازه زمانی منتشر نمی‌شود.
+                if not is_within_window(published):
+                    continue
+
+                category = classify(
+                    title,
+                    summary,
+                    source.get("category", "")
+                )
+
+                if not category:
+                    continue
+
+                if len(summary) > MAX_SUMMARY_LENGTH:
+                    summary = (
+                        summary[:MAX_SUMMARY_LENGTH]
+                        .rsplit(" ", 1)[0]
+                        .rstrip() + "…"
+                    )
+
+                if len(summary) < 35:
+                    summary = (
+                        "جزئیات کامل، شرایط و مهلت‌های احتمالی را "
+                        "از طریق پیوند خبر اصلی بررسی کنید."
+                    )
+
+                item_id = make_item_id(link, title)
+
+                candidates.append({
+                    "id": item_id,
+                    "title": title,
+                    "link": link,
+                    "summary": summary,
+                    "source": source["name"],
+                    "source_url": source["url"],
+                    "trust": source["trust"],
+                    "category": category,
+                    "published": published,
+                    "date": format_date(published)
+                })
+
+        except Exception as exc:
+            log.exception(
+                "خطا در دریافت منبع %s: %s",
+                source.get("name", "?"),
+                exc
+            )
+
+    unique = {}
+
+    for item in sorted(
+        candidates,
+        key=lambda x: x["published"],
+        reverse=True
+    ):
+        if item["id"] not in unique:
+            unique[item["id"]] = item
+
+    return list(unique.values())
+
+
+# ============================================================
+# ساخت پیام اختصاصی ادراپانا
+# ============================================================
+
+def build_message(item):
+    caution = ""
+
+    if item["category"] in {
+        "استخدام و فرصت شغلی",
+        "خودرو و ثبت‌نام",
+        "وام و تسهیلات",
+        "یارانه و کالابرگ",
+        "تعطیلی و اطلاعیه‌ها",
+        "مزایده و مناقصه",
+        "مدارس و دانشگاه",
+        "مالیات",
+        "بیمه و تأمین اجتماعی"
+    }:
+        caution = (
+            "\n⚠️ برای تصمیم‌گیری، شرایط نهایی را "
+            "در مرجع اعلام‌شده بررسی کنید."
+        )
+
+    header = (
+        "🟦 کافی‌نت هوشمند ادراپانا\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"📌 {item['category']}\n\n"
+        f"📰 {item['title']}\n\n"
+    )
+
+    footer = (
+        f"{caution}\n\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"📅 تاریخ انتشار منبع: {item['date']}\n"
+        f"🗞 منبع خبر: {item['source']}\n\n"
+        "🔗 متن و جزئیات خبر:\n"
+        f"{item['link']}\n\n"
+        "📢 عضویت در کانال‌های ادراپانا:\n"
+        f"تلگرام: {TELEGRAM_LINK}\n"
+        f"روبیکا: {RUBIKA_LINK}"
+    )
+
+    max_summary = max(
+        100,
+        MAX_MESSAGE_LENGTH - len(header) - len(footer) - 20
+    )
+
+    summary = clean_text(item.get("summary", ""))
+
+    if len(summary) > max_summary:
+        summary = (
+            summary[:max_summary]
+            .rsplit(" ", 1)[0]
+            .rstrip() + "…"
+        )
+
+    return header + summary + "\n\n" + footer
+
+
+# ============================================================
+# ذخیره خبر
+# ============================================================
+
+def insert_item(conn, item):
+    message = build_message(item)
+    stamp = now_utc().isoformat()
+
+    conn.execute("""
+        INSERT OR IGNORE INTO items
+        (
+            id, title, link, source, source_url, category,
+            summary, published_at, message, discovered_at,
+            telegram_sent, rubika_sent,
+            telegram_state, rubika_state
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'pending', 'pending')
+    """, (
+        item["id"],
+        item["title"],
+        item["link"],
+        item["source"],
+        item["source_url"],
+        item["category"],
+        item["summary"],
+        item["published"].isoformat(),
+        message,
+        stamp
+    ))
+
+    conn.commit()
+
+
+# ============================================================
+# بررسی پاسخ API
+# ============================================================
+
+def parse_api_json(response, platform):
+    try:
+        data = response.json()
+    except Exception:
+        return False, "پاسخ JSON معتبر نبود", None
+
+    if platform == "telegram":
+        if data.get("ok") is True:
+            result = data.get("result") or {}
+            return True, "", str(result.get("message_id", ""))
+
+        return False, str(data.get("description") or data), None
+
+    status = str(data.get("status", "")).upper()
+
+    if status == "OK":
+        body = data.get("data") or {}
+        return True, "", str(body.get("message_id", ""))
+
+    if data.get("ok") is True:
+        body = data.get("result") or data.get("data") or {}
+        return True, "", str(body.get("message_id", ""))
+
+    return False, str(
+        data.get("status_det") or data.get("message") or data
+    ), None
+
+
+# ============================================================
+# ارسال پیام به تلگرام و روبیکا
+# ============================================================
+
+def send_message(platform, message):
+    if platform == "telegram":
+        if not TELEGRAM_TOKEN or not TELEGRAM_CHANNEL:
+            return "disabled", "تنظیمات تلگرام کامل نیست", None
+
+        url = (
+            f"https://api.telegram.org/bot"
+            f"{TELEGRAM_TOKEN}/sendMessage"
+        )
+
+        payload = {
+            "chat_id": TELEGRAM_CHANNEL,
+            "text": message,
+            "disable_web_page_preview": True
+        }
+
+    else:
+        if not RUBIKA_TOKEN or not RUBIKA_CHANNEL:
+            return "disabled", "تنظیمات روبیکا کامل نیست", None
+
+        url = (
+            f"https://botapi.rubika.ir/v3/"
+            f"{RUBIKA_TOKEN}/sendMessage"
+        )
+
+        payload = {
+            "chat_id": RUBIKA_CHANNEL,
+            "text": message
+        }
+
+    try:
+        response = SESSION.post(
+            url,
+            json=payload,
+            timeout=REQUEST_TIMEOUT
+        )
+
+        if response.status_code == 429:
+            try:
+                body = response.json()
+                wait = int(
+                    (body.get("parameters") or {}).get(
+                        "retry_after", 300
+                    )
+                )
+            except Exception:
+                wait = 300
+
+            return (
+                "retry",
+                f"محدودیت نرخ ارسال؛ انتظار {wait} ثانیه",
+                wait
+            )
+
+        if response.status_code >= 500:
+            return (
+                "uncertain",
+                f"خطای سرور {response.status_code}; نتیجه ارسال قطعی نیست",
+                None
+            )
+
+        response.raise_for_status()
+
+        ok, error, message_id = parse_api_json(
+            response,
+            platform
+        )
+
+        if ok:
+            return "sent", "", message_id
+
+        return "retry", error, None
+
+    except requests.Timeout:
+        return (
+            "uncertain",
+            "مهلت پاسخ تمام شد؛ ممکن است پیام دریافت شده باشد",
+            None
+        )
+
+    except requests.RequestException as exc:
+        return "retry", str(exc), None
+
+    except Exception as exc:
+        return "retry", str(exc), None
+
+
+# ============================================================
+# زمان‌بندی تلاش مجدد
+# ============================================================
+
+def retry_time(attempts, server_wait=None):
+    if server_wait is not None:
+        seconds = server_wait
+    else:
+        seconds = min(
+            RETRY_MAX_SECONDS,
+            RETRY_BASE_SECONDS * (2 ** max(0, attempts - 1))
+        )
+
+    return (
+        now_utc() + timedelta(seconds=seconds)
+    ).isoformat()
+
+
+def send_one_channel(conn, row, platform):
+    state_col = f"{platform}_state"
+    sent_col = f"{platform}_sent"
+    attempts_col = f"{platform}_attempts"
+    retry_col = f"{platform}_next_retry"
+
+    current = row[state_col]
+
+    if row[sent_col] or current in {
+        "sent", "uncertain", "failed_permanent"
+    }:
+        return False
+
+    if current == "failed_permanent":
+        return False
+
+    if platform == "telegram" and not (
+        TELEGRAM_TOKEN and TELEGRAM_CHANNEL
+    ):
+        return False
+
+    if platform == "rubika" and not (
+        RUBIKA_TOKEN and RUBIKA_CHANNEL
+    ):
+        return False
+
+    due = row[retry_col]
+
+    if due:
+        try:
+            if datetime.fromisoformat(due) > now_utc():
+                return False
+        except ValueError:
+            pass
+
+    attempts = int(row[attempts_col] or 0) + 1
+
+    status, error, extra = send_message(
+        platform,
+        row["message"]
+    )
+
+    if status == "sent":
+        conn.execute(
+            f"""
+            UPDATE items
+            SET {sent_col}=1,
+                {state_col}='sent',
+                {attempts_col}=?,
+                {retry_col}='',
+                last_error=''
+            WHERE id=?
+            """,
+            (attempts, row["id"])
+        )
+        conn.commit()
+
+        log.info(
+            "ارسال %s موفق بود؛ شناسه پیام %s",
+            platform,
+            extra or "ثبت نشد"
+        )
+        return True
+
+    if status == "uncertain":
+        conn.execute(
+            f"""
+            UPDATE items
+            SET {state_col}='uncertain',
+                {attempts_col}=?,
+                last_error=?
+            WHERE id=?
+            """,
+            (attempts, f"{platform}: {error}", row["id"])
+        )
+        conn.commit()
+
+        log.error(
+            "وضعیت ارسال %s نامشخص است؛ "
+            "برای جلوگیری از پیام تکراری خودکار تکرار نمی‌شود.",
+            platform
+        )
+        return False
+
+    if status == "disabled":
+        conn.execute(
+            f"""
+            UPDATE items
+            SET {state_col}='disabled',
+                last_error=?
+            WHERE id=?
+            """,
+            (error, row["id"])
+        )
+        conn.commit()
+        return False
+
+    if attempts >= MAX_RETRIES:
+        state = "failed_permanent"
+        next_retry = ""
+    else:
+        state = "pending"
+        next_retry = retry_time(
+            attempts,
+            extra if isinstance(extra, int) else None
+        )
+
+    conn.execute(
+        f"""
+        UPDATE items
+        SET {state_col}=?,
+            {attempts_col}=?,
+            {retry_col}=?,
+            last_error=?
+        WHERE id=?
+        """,
+        (
+            state,
+            attempts,
+            next_retry,
+            f"{platform}: {error}",
+            row["id"]
+        )
+    )
+    conn.commit()
+
+    log.warning("ارسال %s ناموفق بود: %s", platform, error)
+    return False
+
+
+# ============================================================
+# سقف انتشار روزانه بر اساس ساعت ایران
+# ============================================================
+
+def daily_published_count(conn):
+    start_local = now_iran().replace(
+        hour=0,
+        minute=0,
+        second=0,
+        microsecond=0
+    )
+
+    start_utc = start_local.astimezone(
+        timezone.utc
+    ).isoformat()
+
+    return conn.execute(
+        """
+        SELECT COUNT(*)
+        FROM items
+        WHERE sent_at>=?
+        AND (telegram_sent=1 OR rubika_sent=1)
+        """,
+        (start_utc,)
+    ).fetchone()[0]
+
+
+# ============================================================
+# صف انتشار و ارسال‌های ناقص
+# ============================================================
+
+def process_pending(conn, limit=MAX_POSTS_PER_CYCLE):
+    current_time = now_utc().isoformat()
+
+    rows = conn.execute(
+        """
+        SELECT * FROM items
+        WHERE
+        (
+            telegram_state='pending'
+            AND telegram_sent=0
+            AND (
+                telegram_next_retry=''
+                OR telegram_next_retry<=?
+            )
+        )
+        OR
+        (
+            rubika_state='pending'
+            AND rubika_sent=0
+            AND (
+                rubika_next_retry=''
+                OR rubika_next_retry<=?
+            )
+        )
+        ORDER BY
+        CASE
+            WHEN telegram_sent=1 OR rubika_sent=1 THEN 0
+            ELSE 1
+        END,
+        published_at DESC
+        LIMIT ?
+        """,
+        (current_time, current_time, limit)
+    ).fetchall()
+
+    processed = 0
+
+    for original in rows:
+        row = conn.execute(
+            "SELECT * FROM items WHERE id=?",
+            (original["id"],)
+        ).fetchone()
+
+        if not row:
+            continue
+
+        already_published_somewhere = bool(
+            row["telegram_sent"] or row["rubika_sent"]
+        )
+
+        if (
+            not already_published_somewhere
+            and daily_published_count(conn) >= MAX_POSTS_PER_DAY
+        ):
+            log.info(
+                "سقف انتشار روزانه به وقت ایران تکمیل شده است."
+            )
+            break
+
+        send_one_channel(conn, row, "telegram")
+
+        row = conn.execute(
+            "SELECT * FROM items WHERE id=?",
+            (original["id"],)
+        ).fetchone()
+
+        send_one_channel(conn, row, "rubika")
+
+        conn.execute(
+            """
+            UPDATE items
+            SET sent_at=CASE
+                WHEN (telegram_sent=1 OR rubika_sent=1)
+                AND sent_at=''
+                THEN ?
+                ELSE sent_at
+            END
+            WHERE id=?
+            """,
+            (now_utc().isoformat(), original["id"])
+        )
+
+        conn.commit()
+        processed += 1
+
+    return processed
+
+
+# ============================================================
+# چرخه بررسی اخبار
+# ============================================================
+
+def poll_once():
+    conn = db_connect()
+    lock_owner = str(uuid.uuid4())
+    locked = False
+
+    try:
+        locked = acquire_runtime_lock(
+            conn,
+            lock_owner
+        )
+
+        if not locked:
+            log.warning(
+                "نمونه دیگری از ربات در حال اجراست؛ این چرخه رد شد."
+            )
+            return
+
+        candidates = collect_news()
+
+        log.info(
+            "تعداد خبرهای مرتبط و تازه: %d",
+            len(candidates)
+        )
+
+        for item in candidates:
+            if is_duplicate(
+                conn,
+                item["id"],
+                item["title"],
+                item["link"]
+            ):
+                continue
+
+            if not PUBLISH_ENABLED:
+                log.info(
+                    "پیش‌نمایش [%s] %s | %s",
+                    item["category"],
+                    item["title"],
+                    item["source"]
+                )
+                continue
+
+            insert_item(conn, item)
+
+        if not PUBLISH_ENABLED:
+            log.info(
+                "حالت آزمایشی است؛ هیچ پیامی ارسال نشد."
+            )
+            return
+
+        process_pending(
+            conn,
+            limit=MAX_POSTS_PER_CYCLE
+        )
+
+    finally:
+        if locked:
+            try:
+                release_runtime_lock(
+                    conn,
+                    lock_owner
+                )
+            except Exception:
+                log.exception(
+                    "آزادسازی قفل اجرای برنامه ناموفق بود."
+                )
+
+        conn.close()
+
+
+# ============================================================
+# پیام آزمایشی
+# ============================================================
+
+def send_test_message():
+    message = (
+        "🟦 کافی‌نت هوشمند ادراپانا\n\n"
+        "✅ پیام آزمایشی ارتباط ربات\n"
+        "این پیام فقط برای بررسی اتصال کانال است.\n\n"
+        f"تلگرام: {TELEGRAM_LINK}\n"
+        f"روبیکا: {RUBIKA_LINK}"
+    )
+
+    for platform in ("telegram", "rubika"):
+        if (
+            platform == "telegram"
+            and TELEGRAM_TOKEN
+            and TELEGRAM_CHANNEL
+        ) or (
+            platform == "rubika"
+            and RUBIKA_TOKEN
+            and RUBIKA_CHANNEL
+        ):
+            status, error, extra = send_message(
+                platform,
+                message
+            )
+
+            if status == "sent":
+                log.info(
+                    "پیام آزمایشی %s ارسال شد.",
+                    platform
+                )
+            else:
+                log.error(
+                    "پیام آزمایشی %s ارسال نشد/نامشخص: %s",
+                    platform,
+                    error
+                )
+
+
+# ============================================================
+# اجرای برنامه
+# ============================================================
+
+def main():
+    log.info(
+        "سامانه %s آغاز شد.",
+        APP_NAME
+    )
+
+    log.info(
+        "انتشار خودکار: %s",
+        "فعال" if PUBLISH_ENABLED else "غیرفعال"
+    )
+
+    log.info(
+        "منطقه زمانی سقف انتشار: ایران (UTC+03:30)"
+    )
+
+    validate_sources()
+
+    db = db_connect()
+    db.close()
+
+    if TEST_ON_START:
+        send_test_message()
+
+    while True:
+        started = time.monotonic()
+
+        try:
+            poll_once()
+
+        except KeyboardInterrupt:
+            log.info("توقف برنامه درخواست شد.")
+            break
+
+        except Exception:
+            log.exception(
+                "خطای پیش‌بینی‌نشده در چرخه اصلی"
+            )
+
+        elapsed = time.monotonic() - started
+
+        time.sleep(
+            max(5, POLL_SECONDS - int(elapsed))
+        )
+
+
+if __name__ == "__main__":
+    main()
