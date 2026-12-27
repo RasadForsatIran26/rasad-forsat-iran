@@ -1,3 +1,4 @@
+
 import os
 import re
 import json
@@ -5,178 +6,202 @@ import time
 import html
 import hashlib
 import sqlite3
+import logging
 import requests
 import feedparser
 
 from datetime import datetime, timezone, timedelta
+from difflib import SequenceMatcher
 
 
-TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
+# =====================================================
+# 1. SETTINGS
+# =====================================================
+
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHANNEL = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
+
+RUBIKA_TOKEN = os.getenv("RUBIKA_BOT_TOKEN", "").strip()
+RUBIKA_CHANNEL = os.getenv("RUBIKA_CHANNEL_ID", "").strip()
 
 POLL_SECONDS = int(os.getenv("POLL_SECONDS", "300"))
 DB_PATH = os.getenv("DATABASE_PATH", "rasad.db")
+
 PUBLISH_ENABLED = os.getenv("PUBLISH_ENABLED", "false").lower() == "true"
-TEST_TELEGRAM_ON_START = os.getenv("TEST_TELEGRAM_ON_START", "false").lower() == "true"
+TEST_ON_START = os.getenv("TEST_ON_START", "false").lower() == "true"
 
-MAX_ITEMS_PER_SOURCE = 15
-MAX_SUMMARY_LENGTH = 700
+MAX_ITEMS_PER_SOURCE = 20
+MAX_POSTS_PER_CYCLE = 2
+MAX_POSTS_PER_DAY = 6
+MAX_SUMMARY_LENGTH = 900
+MAX_MESSAGE_LENGTH = 3500
 
+MAX_NEWS_AGE_HOURS = 72
+
+TELEGRAM_LINK = "https://t.me/rasadirann"
+RUBIKA_LINK = "https://rubika.ir/AdrapanaToday"
+
+SESSION = requests.Session()
+SESSION.headers.update({
+    "User-Agent": "AdrapanaNewsBot/1.0"
+})
+
+
+# =====================================================
+# 2. LOGGING
+# =====================================================
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s"
+)
+
+log = logging.getLogger("AdrapanaNews")
+
+
+# =====================================================
+# 3. FILTERS
+# =====================================================
 
 BLOCK_WORDS = [
-    "انتخابات", "حزب سیاسی", "جناح سیاسی", "مذاکرات سیاسی",
-    "سیاست خارجی", "درگیری سیاسی", "رقابت سیاسی",
-    "جنگ", "حمله نظامی", "ترور", "کودتا",
-    "قتل", "سرقت", "نزاع", "انفجار",
-    "حادثه مرگبار", "تصادف", "سوانح رانندگی",
-    "قاچاق مواد مخدر", "مواد مخدر", "مشروبات الکلی",
-    "بازداشت", "دستگیر شد", "دستگیری", "کشف مواد",
-    "کشف حجاب", "درگیری مسلحانه", "آتش سوزی",
-    "آتش‌سوزی", "غرق شد", "جان باخت", "فوت کرد",
-    "کشته شد", "مجروح شد", "مصدوم شد"
+    "انتخابات",
+    "حزب سیاسی",
+    "جناح سیاسی",
+    "مذاکرات سیاسی",
+    "سیاست خارجی",
+    "جنگ",
+    "حمله نظامی",
+    "ترور",
+    "کودتا",
+    "قتل",
+    "سرقت",
+    "نزاع",
+    "انفجار",
+    "حادثه مرگبار",
+    "تصادف",
+    "قاچاق مواد مخدر",
+    "مواد مخدر",
+    "مشروبات الکلی",
+    "بازداشت",
+    "دستگیر شد",
+    "دستگیری",
+    "کشف مواد",
+    "درگیری مسلحانه",
+    "آتش سوزی",
+    "آتش‌سوزی",
+    "غرق شد",
+    "جان باخت",
+    "فوت کرد",
+    "کشته شد",
+    "مجروح شد",
+    "مصدوم شد"
 ]
 
 
-CATEGORIES = {
+CATEGORY_WORDS = {
     "خودرو و ثبت نام": [
-        "فروش فوری ایران خودرو",
-        "فروش فوری ایران‌خودرو",
-        "پیش فروش ایران خودرو",
-        "پیش‌فروش ایران خودرو",
-        "ثبت نام ایران خودرو",
-        "ثبت‌نام ایران خودرو",
-        "طرح فروش ایران خودرو",
-        "قرعه کشی ایران خودرو",
-        "قرعه‌کشی ایران خودرو",
-        "فروش فوری سایپا",
-        "پیش فروش سایپا",
-        "پیش‌فروش سایپا",
-        "ثبت نام سایپا",
-        "ثبت‌نام سایپا",
-        "طرح فروش سایپا",
-        "قرعه کشی سایپا",
-        "قرعه‌کشی سایپا",
-        "فروش فوری بهمن موتور",
-        "پیش فروش بهمن موتور",
-        "پیش‌فروش بهمن موتور",
-        "ثبت نام بهمن موتور",
-        "ثبت‌نام بهمن موتور",
-        "طرح فروش بهمن موتور",
-        "فروش محصولات ایران خودرو",
-        "فروش محصولات سایپا",
-        "فروش محصولات بهمن موتور",
-        "آغاز ثبت نام خودرو",
-        "آغاز ثبت‌نام خودرو",
-        "مهلت ثبت نام خودرو",
-        "مهلت ثبت‌نام خودرو",
-        "تمدید ثبت نام خودرو",
-        "تمدید ثبت‌نام خودرو",
-        "سامانه فروش ایران خودرو",
-        "سامانه فروش سایپا",
-        "سامانه فروش بهمن موتور"
+        "ایران خودرو",
+        "ایران‌خودرو",
+        "سایپا",
+        "بهمن موتور",
+        "کرمان موتور",
+        "مدیران خودرو",
+        "فروش فوری خودرو",
+        "پیش فروش خودرو",
+        "پیش‌فروش خودرو",
+        "ثبت نام خودرو",
+        "ثبت‌نام خودرو",
+        "قرعه کشی خودرو",
+        "قرعه‌کشی خودرو",
+        "طرح فروش خودرو"
     ],
 
     "مزایده و مناقصه": [
-        "مزایده رسمی",
-        "آگهی مزایده",
-        "برگزاری مزایده",
-        "مزایده خودرو",
-        "مزایده خودروهای",
-        "مزایده املاک",
-        "مزایده ملک",
-        "مزایده ماشین آلات",
-        "مزایده ماشین‌آلات",
-        "مزایده تجهیزات",
-        "مزایده اموال",
-        "مزایده دولتی",
-        "مزایده دستگاه‌های اجرایی",
-        "سامانه تدارکات الکترونیکی دولت",
+        "مزایده",
+        "مناقصه",
         "ستاد ایران",
-        "setadiran.ir",
-        "مناقصه رسمی",
-        "آگهی مناقصه"
+        "سامانه تدارکات الکترونیکی دولت"
     ],
 
-    "استخدام و شغل": [
+    "استخدام و فرصت شغلی": [
         "استخدام",
         "جذب نیرو",
         "آزمون استخدامی",
         "فرصت شغلی",
-        "شرایط استخدام",
         "آگهی استخدام",
-        "جذب کارمند",
         "دعوت به همکاری",
-        "استخدام نیروی انسانی",
-        "ثبت نام آزمون استخدامی",
-        "ثبت‌نام آزمون استخدامی",
-        "آزمون جذب نیرو"
+        "جذب کارمند"
     ],
 
-    "تعطیلی و اطلاعیه‌ها": [
+    "وام و تسهیلات": [
+        "وام ازدواج",
+        "وام فرزندآوری",
+        "وام مسکن",
+        "وام اشتغال",
+        "وام ضروری",
+        "تسهیلات بانکی",
+        "ثبت نام وام",
+        "ثبت‌نام وام",
+        "شرایط دریافت وام"
+    ],
+
+    "یارانه و کالابرگ": [
+        "یارانه",
+        "کالابرگ",
+        "دهک بندی",
+        "دهک‌بندی",
+        "اعتراض دهک",
+        "مستمری مددجویان",
+        "کمیته امداد",
+        "سازمان بهزیستی"
+    ],
+
+    "مالیات": [
+        "مالیات",
+        "اظهارنامه مالیاتی",
+        "سامانه مودیان",
+        "سامانه مؤدیان",
+        "ارزش افزوده",
+        "مالیات حقوق",
+        "پرونده مالیاتی",
+        "کارتخوان مالیاتی"
+    ],
+
+    "بیمه و تامین اجتماعی": [
+        "تامین اجتماعی",
+        "تأمین اجتماعی",
+        "بیمه بیکاری",
+        "سوابق بیمه",
+        "بازنشستگی",
+        "حق بیمه",
+        "دفترچه بیمه",
+        "بیمه سلامت"
+    ],
+
+    "مدارس و دانشگاه": [
+        "ثبت نام مدارس",
+        "ثبت‌نام مدارس",
+        "ثبت نام دانشگاه",
+        "ثبت‌نام دانشگاه",
+        "آزمون سراسری",
+        "کنکور",
+        "آزمون دکتری",
+        "آزمون کارشناسی ارشد",
+        "سنجش",
+        "هدایت تحصیلی",
+        "پیش ثبت نام مدرسه",
+        "پیش‌ثبت‌نام مدرسه"
+    ],
+
+    "تعطیلی و اطلاعیه ها": [
         "تعطیلی مدارس",
-        "تعطیلی مدرسه",
-        "تعطیلی دانشگاه‌ها",
         "تعطیلی دانشگاه",
         "تعطیلی ادارات",
-        "تعطیلی بانک‌ها",
         "تعطیلی بانک",
-        "مدارس تعطیل اعلام شد",
-        "مدارس فردا تعطیل هستند",
-        "مدارس امروز تعطیل هستند",
-        "دانشگاه تعطیل اعلام شد",
-        "ادارات تعطیل اعلام شد",
-        "بانک‌ها تعطیل اعلام شد",
-        "تعطیلی فردا",
-        "تعطیلی امروز",
-        "تعطیلی سراسری",
-        "تعطیلی استان",
-        "تعطیلی شهرستان",
-        "تعطیلی در شهر",
         "غیرحضوری شدن مدارس",
         "مدارس غیرحضوری",
-        "فعالیت مدارس به صورت غیرحضوری",
-        "آموزش مجازی مدارس",
-        "تعطیلی به علت آلودگی هوا",
-        "تعطیلی به علت برودت هوا",
-        "تعطیلی به علت سرما",
-        "تعطیلی به علت گرما",
         "تغییر ساعت کاری ادارات",
         "دورکاری ادارات"
-    ],
-
-    "ورزش": [
-        "انتقال رسمی بازیکن",
-        "رسماً به تیم پیوست",
-        "قرارداد رسمی بازیکن",
-        "تمدید قرارداد بازیکن",
-        "نتیجه نهایی",
-        "نتایج نهایی",
-        "نتیجه بازی",
-        "نتیجه دیدار",
-        "با نتیجه",
-        "به برتری رسید",
-        "مساوی شد",
-        "شکست داد",
-        "جدول رده بندی",
-        "جدول رده‌بندی",
-        "رده بندی لیگ برتر",
-        "رده‌بندی لیگ برتر",
-        "جدول لیگ برتر",
-        "برنامه مسابقات",
-        "برنامه بازی ها",
-        "برنامه بازی‌ها",
-        "زمان برگزاری مسابقه",
-        "ساعت برگزاری مسابقه",
-        "ساعت بازی",
-        "تاریخ برگزاری دیدار",
-        "هفته لیگ برتر",
-        "تیم ملی ایران",
-        "تیم ملی فوتبال ایران",
-        "بازی تیم ملی",
-        "مسابقات تیم ملی",
-        "جام ملت های آسیا",
-        "جام ملت‌های آسیا",
-        "انتخابی جام جهانی"
     ],
 
     "بازار و سرمایه": [
@@ -188,282 +213,277 @@ CATEGORIES = {
         "قیمت طلا",
         "قیمت سکه",
         "نرخ سکه",
-        "قیمت طلای ۱۸ عیار",
-        "قیمت طلای ۱۸عیار",
-        "بازار طلا",
-        "بازار ارز",
-        "بازار سکه",
         "شاخص بورس",
         "بورس تهران",
-        "بازار سرمایه",
         "عرضه اولیه",
         "قیمت بیت کوین",
         "قیمت بیت‌کوین",
-        "قیمت تتر",
-        "بازار رمزارز",
-        "بازار رمز ارز"
+        "قیمت تتر"
     ],
 
-    "وام و تسهیلات": [
-        "وام ازدواج",
-        "وام فرزندآوری",
-        "وام مسکن",
-        "وام اشتغال",
-        "وام ضروری",
-        "وام بانکی",
-        "تسهیلات بانکی",
-        "ثبت نام وام",
-        "ثبت‌نام وام",
-        "شرایط دریافت وام",
-        "آغاز ثبت نام وام",
-        "آغاز ثبت‌نام وام"
+    "ورزش": [
+        "نتیجه بازی",
+        "نتیجه دیدار",
+        "جدول لیگ برتر",
+        "جدول رده بندی",
+        "جدول رده‌بندی",
+        "برنامه مسابقات",
+        "برنامه بازی ها",
+        "برنامه بازی‌ها",
+        "انتقال رسمی بازیکن",
+        "قرارداد رسمی بازیکن",
+        "تیم ملی ایران"
     ]
 }
 
 
-ACTION_WORDS = [
-    "ثبت نام", "ثبت‌نام", "سامانه", "درخواست",
-    "نام نویسی", "نام‌نویسی", "مشاهده شرایط",
-    "شرایط استخدام", "ورود به سامانه", "خرید خودرو",
-    "دریافت وام", "فرم ثبت نام", "فرم ثبت‌نام",
-    "شرکت در مزایده", "ورود به مزایده",
-    "دریافت اسناد", "ارسال پیشنهاد"
+OFFICIAL_ORGANIZATIONS = [
+    "وزارت",
+    "سازمان",
+    "اداره کل",
+    "بانک",
+    "شهرداری",
+    "دانشگاه",
+    "آموزش و پرورش",
+    "وزارت بهداشت",
+    "وزارت علوم",
+    "تامین اجتماعی",
+    "تأمین اجتماعی",
+    "سازمان سنجش",
+    "کمیته امداد",
+    "بهزیستی",
+    "استانداری",
+    "دستگاه اجرایی"
 ]
 
 
-OFFICIAL_JOB_ORGANIZATIONS = [
-    "بانک", "وزارت آموزش و پرورش", "آموزش و پرورش",
-    "وزارت بهداشت", "دانشگاه علوم پزشکی",
-    "وزارت علوم", "دانشگاه", "بیمارستان",
-    "اورژانس", "نیروی انتظامی", "فراجا",
-    "پلیس", "ارتش", "نیروی زمینی ارتش",
-    "سپاه", "وزارت دفاع", "شهرداری",
-    "سازمان دولتی", "دستگاه اجرایی",
-    "وزارتخانه", "سازمان سنجش"
+SENSITIVE_CATEGORIES = [
+    "استخدام و فرصت شغلی",
+    "خودرو و ثبت نام",
+    "وام و تسهیلات",
+    "یارانه و کالابرگ",
+    "تعطیلی و اطلاعیه ها",
+    "مزایده و مناقصه"
 ]
 
+
+# =====================================================
+# 4. TEXT UTILITIES
+# =====================================================
 
 def clean_text(value):
     value = re.sub(r"<[^>]+>", " ", value or "")
     value = html.unescape(value)
-    return re.sub(r"\s+", " ", value).strip()
+    value = re.sub(r"\s+", " ", value)
+    return value.strip()
 
 
 def normalize_text(value):
     value = (value or "").lower()
-    value = value.replace("ي", "ی").replace("ك", "ک")
+    value = value.replace("ي", "ی")
+    value = value.replace("ك", "ک")
     value = value.replace("‌", " ")
     value = re.sub(r"\s+", " ", value)
     return value.strip()
 
 
 def contains_any(text, words):
-    normalized = normalize_text(text)
-    return any(normalize_text(word) in normalized for word in words)
+    text = normalize_text(text)
+    return any(normalize_text(word) in text for word in words)
 
+
+def fingerprint(source_url, link, title):
+    raw = normalize_text(source_url + link + title)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def similar_titles(first, second):
+    first = normalize_text(first)
+    second = normalize_text(second)
+
+    if not first or not second:
+        return False
+
+    return SequenceMatcher(None, first, second).ratio() >= 0.88
+
+
+# =====================================================
+# 5. DATE UTILITIES
+# =====================================================
+
+def get_published_date(entry):
+    parsed = (
+        entry.get("published_parsed")
+        or entry.get("updated_parsed")
+    )
+
+    if parsed:
+        try:
+            return datetime(*parsed[:6], tzinfo=timezone.utc)
+        except Exception:
+            pass
+
+    return None
+
+
+def is_recent(entry):
+    published = get_published_date(entry)
+
+    if published is None:
+        return False
+
+    age = datetime.now(timezone.utc) - published
+
+    return timedelta(0) <= age <= timedelta(
+        hours=MAX_NEWS_AGE_HOURS
+    )
+
+
+def format_date(entry):
+    published = get_published_date(entry)
+
+    if not published:
+        return "تاریخ انتشار در منبع مشخص نشده"
+
+    return published.strftime("%Y-%m-%d %H:%M UTC")
+
+
+# =====================================================
+# 6. QUALITY CHECKS
+# =====================================================
 
 def is_complete_job_post(text):
     text = normalize_text(text)
 
     has_organization = contains_any(
-        text, OFFICIAL_JOB_ORGANIZATIONS
+        text, OFFICIAL_ORGANIZATIONS
     )
 
-    location_patterns = [
-        r"استان\s+[\u0600-\u06FF]+",
-        r"شهرستان\s+[\u0600-\u06FF]+",
-        r"شهر\s+[\u0600-\u06FF]+",
-        r"محل\s+خدمت\s*[:：]?\s*[\u0600-\u06FF]+",
-        r"محل\s+استخدام\s*[:：]?\s*[\u0600-\u06FF]+",
-        r"سراسر\s+کشور",
-        r"تمام\s+کشور"
-    ]
+    has_location = bool(re.search(
+        r"(استان|شهرستان|شهر)\s+[\u0600-\u06FF]+|سراسر کشور|تمام کشور",
+        text
+    ))
 
-    has_location = any(
-        re.search(pattern, text)
-        for pattern in location_patterns
+    has_deadline = contains_any(
+        text,
+        [
+            "مهلت ثبت",
+            "آخرین مهلت",
+            "تا تاریخ",
+            "تا روز",
+            "تا پایان",
+            "مهلت ارسال",
+            "پایان مهلت"
+        ]
     )
 
-    deadline_patterns = [
-        r"مهلت.{0,50}(ثبت.?نام|ارسال|درخواست|رزومه)",
-        r"آخرین مهلت",
-        r"تا تاریخ",
-        r"تا روز",
-        r"تا پایان",
-        r"مهلت ارسال",
-        r"مهلت ثبت",
-        r"پایان مهلت",
-        r"مهلت نام نویسی",
-        r"مهلت نام‌نویسی"
-    ]
-
-    has_deadline = any(
-        re.search(pattern, text)
-        for pattern in deadline_patterns
-    )
-
-    application_patterns = [
-        "ارسال رزومه",
-        "ارسال درخواست",
-        "ثبت نام در سامانه",
-        "ثبت‌نام در سامانه",
-        "مراجعه به سایت",
-        "مراجعه حضوری",
-        "تماس با شماره",
-        "شماره تماس",
-        "آدرس ایمیل",
-        "پست الکترونیکی",
-        "فرم استخدام",
-        "لینک ثبت نام",
-        "لینک ثبت‌نام",
-        "درخواست استخدام",
-        "سامانه جذب",
-        "سایت سازمان"
-    ]
-
-    has_application_method = contains_any(
-        text, application_patterns
+    has_application = contains_any(
+        text,
+        [
+            "ارسال رزومه",
+            "ارسال درخواست",
+            "ثبت نام در سامانه",
+            "ثبت‌نام در سامانه",
+            "مراجعه به سایت",
+            "شماره تماس",
+            "فرم استخدام",
+            "لینک ثبت نام",
+            "لینک ثبت‌نام",
+            "سامانه جذب"
+        ]
     )
 
     return (
         has_organization
         and has_location
         and has_deadline
-        and has_application_method
+        and has_application
     )
 
 
-def is_valid_car_announcement(text):
-    text = normalize_text(text)
-
-    automakers = [
-        "ایران خودرو", "ایران‌خودرو",
-        "سایپا", "بهمن موتور", "کرمان موتور",
-        "مدیران خودرو", "فردا موتور",
-        "ایران خودرو دیزل", "سایپا دیزل"
-    ]
-
-    sales_terms = [
-        "فروش فوری", "پیش فروش", "پیش‌فروش",
-        "ثبت نام", "ثبت‌نام", "طرح فروش",
-        "قرعه کشی", "قرعه‌کشی",
-        "فروش فوق العاده", "فروش فوق‌العاده",
-        "فروش نقدی", "فروش اقساطی"
-    ]
-
-    return (
-        contains_any(text, automakers)
-        and contains_any(text, sales_terms)
-    )
-
-
-def is_valid_auction(text):
-    text = normalize_text(text)
-
-    has_auction = contains_any(
-        text, ["مزایده", "مناقصه"]
-    )
-
-    has_official_context = contains_any(
+def is_valid_car_news(text):
+    has_brand = contains_any(
         text,
         [
-            "دولتی", "سازمان", "اداره کل",
-            "وزارت", "شهرداری", "بانک",
-            "شرکت دولتی", "دستگاه اجرایی",
-            "ستاد ایران", "setadiran.ir",
-            "سامانه تدارکات الکترونیکی دولت"
+            "ایران خودرو",
+            "ایران‌خودرو",
+            "سایپا",
+            "بهمن موتور",
+            "کرمان موتور",
+            "مدیران خودرو"
         ]
     )
 
-    return has_auction and has_official_context
+    has_sales = contains_any(
+        text,
+        [
+            "فروش فوری",
+            "پیش فروش",
+            "پیش‌فروش",
+            "ثبت نام",
+            "ثبت‌نام",
+            "طرح فروش",
+            "قرعه کشی",
+            "قرعه‌کشی",
+            "فروش اقساطی"
+        ]
+    )
+
+    return has_brand and has_sales
+
+
+def is_valid_auction(text):
+    return (
+        contains_any(text, ["مزایده", "مناقصه"])
+        and contains_any(text, OFFICIAL_ORGANIZATIONS)
+    )
 
 
 def is_confirmed_closure(text):
     text = normalize_text(text)
 
-    confirmed_terms = [
-        "تعطیل اعلام شد",
-        "تعطیل خواهند بود",
-        "تعطیل است",
-        "تعطیل هستند",
-        "تعطیلی اعلام شد",
-        "غیرحضوری اعلام شد",
-        "غیرحضوری خواهند بود",
-        "فعالیت حضوری لغو شد",
-        "فعالیت مدارس لغو شد",
-        "فعالیت دانشگاه لغو شد",
-        "با تصمیم استانداری",
-        "طبق اعلام استانداری",
-        "روابط عمومی اعلام کرد",
-        "آموزش و پرورش اعلام کرد",
-        "استانداری اعلام کرد"
-    ]
-
-    location_patterns = [
-        r"استان\s+[\u0600-\u06FF]+",
-        r"شهرستان\s+[\u0600-\u06FF]+",
-        r"شهر\s+[\u0600-\u06FF]+",
-        r"در\s+[\u0600-\u06FF]+\s+تعطیل",
-        r"مدارس\s+[\u0600-\u06FF]+\s+تعطیل",
-        r"تمام\s+کشور",
-        r"سراسر\s+کشور"
-    ]
-
-    has_location = any(
-        re.search(pattern, text)
-        for pattern in location_patterns
+    has_confirmation = contains_any(
+        text,
+        [
+            "تعطیل اعلام شد",
+            "تعطیل خواهند بود",
+            "تعطیلی اعلام شد",
+            "غیرحضوری اعلام شد",
+            "فعالیت حضوری لغو شد",
+            "با تصمیم استانداری",
+            "طبق اعلام استانداری",
+            "استانداری اعلام کرد",
+            "آموزش و پرورش اعلام کرد"
+        ]
     )
 
-    date_patterns = [
-        r"امروز",
-        r"فردا",
-        r"روز\s+شنبه|یکشنبه|دوشنبه|سه شنبه|چهارشنبه|پنجشنبه|جمعه",
-        r"\d{1,2}\s+(?:آذر|دی|بهمن|اسفند|فروردین|اردیبهشت|خرداد|تیر|مرداد|شهریور|مهر|آبان)"
-    ]
+    has_location = bool(re.search(
+        r"(استان|شهرستان|شهر)\s+[\u0600-\u06FF]+|سراسر کشور|تمام کشور",
+        text
+    ))
 
-    has_date = any(
-        re.search(pattern, text)
-        for pattern in date_patterns
-    )
+    has_date = contains_any(
+        text,
+        [
+            "امروز",
+            "فردا",
+            "شنبه",
+            "یکشنبه",
+            "دوشنبه",
+            "سه شنبه",
+            "چهارشنبه",
+            "پنجشنبه",
+            "جمعه"
+        ]
+    ) or bool(re.search(
+        r"\d{1,2}\s+(آذر|دی|بهمن|اسفند|فروردین|اردیبهشت|خرداد|تیر|مرداد|شهریور|مهر|آبان)",
+        text
+    ))
 
-    return (
-        contains_any(text, confirmed_terms)
-        and has_location
-        and has_date
-    )
-
-
-def is_important_sports_news(text):
-    text = normalize_text(text)
-
-    sport_terms = [
-        "فوتبال", "والیبال", "بسکتبال", "کشتی",
-        "فوتسال", "تنیس", "لیگ برتر",
-        "تیم ملی", "جام جهانی", "جام ملت‌ها",
-        "جام ملت های آسیا", "المپیک"
-    ]
-
-    important_terms = [
-        "نتیجه نهایی", "نتیجه بازی", "نتیجه دیدار",
-        "با نتیجه", "به برتری رسید", "مساوی شد",
-        "شکست داد", "جدول رده بندی", "جدول رده‌بندی",
-        "رده بندی لیگ برتر", "رده‌بندی لیگ برتر",
-        "برنامه مسابقات", "برنامه بازی ها",
-        "برنامه بازی‌ها", "ساعت بازی",
-        "زمان برگزاری مسابقه", "ساعت برگزاری مسابقه",
-        "تاریخ برگزاری دیدار", "انتقال رسمی بازیکن",
-        "رسماً به تیم پیوست", "قرارداد رسمی بازیکن",
-        "تمدید قرارداد بازیکن", "بازی تیم ملی",
-        "مسابقات تیم ملی", "انتخابی جام جهانی"
-    ]
-
-    return (
-        contains_any(text, sport_terms)
-        and contains_any(text, important_terms)
-    )
+    return has_confirmation and has_location and has_date
 
 
-def classify(title, summary="", source_category=""):
+def classify(title, summary):
     text = normalize_text(title + " " + summary)
 
     if not text:
@@ -472,130 +492,35 @@ def classify(title, summary="", source_category=""):
     if contains_any(text, BLOCK_WORDS):
         return None
 
-    if contains_any(
-        text,
-        [
-            "استخدام", "جذب نیرو", "آزمون استخدامی",
-            "فرصت شغلی", "شرایط استخدام",
-            "آگهی استخدام", "جذب کارمند",
-            "دعوت به همکاری"
-        ]
-    ):
-        if is_complete_job_post(text):
-            return "استخدام و شغل"
+    for category, words in CATEGORY_WORDS.items():
 
-        print("[حذف آگهی استخدام ناقص]", title)
-        return None
+        if not contains_any(text, words):
+            continue
 
-    if contains_any(
-        text,
-        [
-            "تعطیلی مدارس", "تعطیلی مدرسه",
-            "تعطیلی دانشگاه", "تعطیلی ادارات",
-            "تعطیلی بانک", "مدارس تعطیل",
-            "دانشگاه تعطیل", "غیرحضوری",
-            "غیر حضوری", "آموزش مجازی",
-            "تعطیلی فردا", "تعطیلی امروز",
-            "تعطیلی استان", "تعطیلی شهرستان",
-            "تغییر ساعت کاری", "دورکاری ادارات"
-        ]
-    ):
-        if is_confirmed_closure(text):
-            return "تعطیلی و اطلاعیه‌ها"
+        if category == "استخدام و فرصت شغلی":
+            if not is_complete_job_post(text):
+                return None
 
-        print("[حذف تعطیلی بدون تأیید، تاریخ یا محدوده]", title)
-        return None
+        if category == "خودرو و ثبت نام":
+            if not is_valid_car_news(text):
+                return None
 
-    if contains_any(
-        text,
-        [
-            "فروش فوری", "پیش فروش", "پیش‌فروش",
-            "ثبت نام خودرو", "ثبت‌نام خودرو",
-            "قرعه کشی خودرو", "قرعه‌کشی خودرو",
-            "طرح فروش خودرو", "فروش محصولات"
-        ]
-    ):
-        if is_valid_car_announcement(text):
-            return "خودرو و ثبت نام"
+        if category == "مزایده و مناقصه":
+            if not is_valid_auction(text):
+                return None
 
-        print("[حذف خبر خودروی غیررسمی یا نامعتبر]", title)
-        return None
+        if category == "تعطیلی و اطلاعیه ها":
+            if not is_confirmed_closure(text):
+                return None
 
-    if contains_any(text, ["مزایده", "مناقصه"]):
-        if is_valid_auction(text):
-            return "مزایده و مناقصه"
-
-        print("[حذف مزایده بدون نشانه منبع رسمی]", title)
-        return None
-
-    if is_important_sports_news(text):
-        return "ورزش"
-
-    if contains_any(
-        text,
-        [
-            "قیمت دلار", "نرخ دلار", "قیمت ارز",
-            "نرخ ارز", "قیمت یورو", "قیمت طلا",
-            "قیمت سکه", "نرخ سکه", "بازار طلا",
-            "بازار ارز", "بازار سکه", "شاخص بورس",
-            "بورس تهران", "بازار سرمایه",
-            "عرضه اولیه", "قیمت بیت کوین",
-            "قیمت بیت‌کوین", "قیمت تتر",
-            "بازار رمزارز", "بازار رمز ارز"
-        ]
-    ):
-        return "بازار و سرمایه"
-
-    if contains_any(
-        text,
-        [
-            "وام ازدواج", "وام فرزندآوری",
-            "وام مسکن", "وام اشتغال",
-            "وام ضروری", "وام بانکی",
-            "تسهیلات بانکی", "ثبت نام وام",
-            "ثبت‌نام وام", "شرایط دریافت وام"
-        ]
-    ):
-        return "وام و تسهیلات"
+        return category
 
     return None
 
 
-def extract_action_link(entry):
-    possible_fields = []
-
-    for field in ("content", "summary_detail", "description", "summary"):
-        value = entry.get(field)
-
-        if isinstance(value, list):
-            for item in value:
-                if isinstance(item, dict):
-                    possible_fields.append(item.get("value", ""))
-
-        elif isinstance(value, dict):
-            possible_fields.append(value.get("value", ""))
-
-        elif isinstance(value, str):
-            possible_fields.append(value)
-
-    for content in possible_fields:
-        links = re.findall(
-            r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
-            content,
-            flags=re.IGNORECASE | re.DOTALL
-        )
-
-        for url, anchor_text in links:
-            anchor_text = normalize_text(clean_text(anchor_text))
-
-            if (
-                url.startswith("https://")
-                and contains_any(anchor_text, ACTION_WORDS)
-            ):
-                return url
-
-    return ""
-
+# =====================================================
+# 7. DATABASE
+# =====================================================
 
 def connect_db():
     conn = sqlite3.connect(DB_PATH)
@@ -605,88 +530,276 @@ def connect_db():
             id TEXT PRIMARY KEY,
             title TEXT,
             link TEXT,
+            source TEXT,
             category TEXT,
-            published TEXT
+            published TEXT,
+            created_at TEXT,
+            telegram_sent INTEGER DEFAULT 0,
+            rubika_sent INTEGER DEFAULT 0
         )
     """)
 
     conn.commit()
+
     return conn
 
 
+def already_seen(conn, item_id):
+    result = conn.execute(
+        "SELECT id FROM items WHERE id = ?",
+        (item_id,)
+    ).fetchone()
+
+    return result is not None
+
+
+def duplicate_title(conn, title):
+    cutoff = (
+        datetime.now(timezone.utc) - timedelta(days=3)
+    ).isoformat()
+
+    rows = conn.execute(
+        """
+        SELECT title FROM items
+        WHERE created_at >= ?
+        """,
+        (cutoff,)
+    ).fetchall()
+
+    return any(
+        similar_titles(title, row[0] or "")
+        for row in rows
+    )
+
+
+def daily_count(conn):
+    today = datetime.now(timezone.utc).date().isoformat()
+
+    row = conn.execute(
+        """
+        SELECT COUNT(*) FROM items
+        WHERE created_at LIKE ?
+        AND (telegram_sent = 1 OR rubika_sent = 1)
+        """,
+        (today + "%",)
+    ).fetchone()
+
+    return row[0] if row else 0
+
+
+# =====================================================
+# 8. SOURCE MANAGEMENT
+# =====================================================
+
 def load_sources():
-    with open("sources.json", encoding="utf-8") as file:
-        return json.load(file)
+    with open("sources.json", "r", encoding="utf-8") as file:
+        data = json.load(file)
+
+    if not isinstance(data, list):
+        raise ValueError("ساختار sources.json باید یک فهرست باشد.")
+
+    return data
 
 
-def send_to_telegram(message):
-    if not TOKEN or not CHANNEL_ID:
-        print("خطا: تنظیمات تلگرام کامل نیست.")
+# =====================================================
+# 9. MESSAGE BUILDER
+# =====================================================
+
+def build_message(item):
+    summary = item["summary"][:MAX_SUMMARY_LENGTH]
+
+    message = (
+        "🟦 کافی‌نت هوشمند ادراپانا\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"📌 {item['category']}\n\n"
+        f"📰 {item['title']}\n\n"
+        f"{summary}\n\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"📅 تاریخ انتشار منبع: {item['date']}\n"
+        f"🗞 منبع خبر: {item['source']}\n\n"
+        "🔗 مشاهده خبر اصلی:\n"
+        f"{item['link']}\n\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "📢 عضویت در کانال‌های ادراپانا:\n\n"
+        f"تلگرام: {TELEGRAM_LINK}\n"
+        f"روبیکا: {RUBIKA_LINK}\n"
+    )
+
+    return message[:MAX_MESSAGE_LENGTH]
+
+
+# =====================================================
+# 10. TELEGRAM
+# =====================================================
+
+def send_telegram(message):
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHANNEL:
+        log.error("تنظیمات تلگرام ناقص است.")
         return False
 
-    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+    url = (
+        f"https://api.telegram.org/bot"
+        f"{TELEGRAM_TOKEN}/sendMessage"
+    )
 
     try:
-        response = requests.post(
+        response = SESSION.post(
             url,
             json={
-                "chat_id": CHANNEL_ID,
+                "chat_id": TELEGRAM_CHANNEL,
                 "text": message,
                 "disable_web_page_preview": True
             },
-            timeout=20
+            timeout=25
         )
 
         response.raise_for_status()
         result = response.json()
 
         if result.get("ok"):
-            print("پیام با موفقیت ارسال شد.")
+            log.info("ارسال تلگرام موفق بود.")
             return True
 
-        print("خطای تلگرام:", result)
+        log.error("خطای تلگرام: %s", result)
         return False
 
     except Exception as error:
-        print("خطا در ارسال تلگرام:", error)
+        log.error("خطای ارتباط تلگرام: %s", error)
         return False
 
 
-def send_test_message():
-    message = (
-        "پیام آزمایشی رصد فرصت ایران\n\n"
-        "اتصال ربات با موفقیت بررسی شد."
+# =====================================================
+# 11. RUBIKA
+# =====================================================
+
+def send_rubika(message):
+    if not RUBIKA_TOKEN or not RUBIKA_CHANNEL:
+        log.error("تنظیمات روبیکا ناقص است.")
+        return False
+
+    url = (
+        f"https://botapi.rubika.ir/v3/"
+        f"{RUBIKA_TOKEN}/sendMessage"
     )
-    return send_to_telegram(message)
-
-
-def poll_once():
-    conn = connect_db()
 
     try:
-        sources = load_sources()
+        response = SESSION.post(
+            url,
+            json={
+                "chat_id": RUBIKA_CHANNEL,
+                "text": message
+            },
+            timeout=25
+        )
+
+        response.raise_for_status()
+        result = response.json()
+
+        status = str(result.get("status", "")).upper()
+
+        if (
+            status in ("OK", "SUCCESS")
+            or result.get("ok") is True
+        ):
+            log.info("ارسال روبیکا موفق بود.")
+            return True
+
+        log.error("خطای روبیکا: %s", result)
+        return False
+
     except Exception as error:
-        print("خطا در خواندن منابع:", error)
-        conn.close()
-        return
+        log.error("خطای ارتباط روبیکا: %s", error)
+        return False
+
+
+# =====================================================
+# 12. SEND TO BOTH CHANNELS
+# =====================================================
+
+def publish_item(conn, item_id, message):
+    row = conn.execute(
+        """
+        SELECT telegram_sent, rubika_sent
+        FROM items WHERE id = ?
+        """,
+        (item_id,)
+    ).fetchone()
+
+    if not row:
+        return False
+
+    telegram_sent, rubika_sent = row
+
+    # هر دو کانال باید تنظیم شده باشند.
+    if not all([
+        TELEGRAM_TOKEN,
+        TELEGRAM_CHANNEL,
+        RUBIKA_TOKEN,
+        RUBIKA_CHANNEL
+    ]):
+        log.error(
+            "برای انتشار هم‌زمان، تنظیمات هر دو کانال لازم است."
+        )
+        return False
+
+    if not telegram_sent:
+        if send_telegram(message):
+            conn.execute(
+                "UPDATE items SET telegram_sent = 1 WHERE id = ?",
+                (item_id,)
+            )
+            conn.commit()
+
+    if not rubika_sent:
+        if send_rubika(message):
+            conn.execute(
+                "UPDATE items SET rubika_sent = 1 WHERE id = ?",
+                (item_id,)
+            )
+            conn.commit()
+
+    result = conn.execute(
+        """
+        SELECT telegram_sent, rubika_sent
+        FROM items WHERE id = ?
+        """,
+        (item_id,)
+    ).fetchone()
+
+    return bool(result and result[0] and result[1])
+
+
+# =====================================================
+# 13. COLLECT NEWS
+# =====================================================
+
+def collect_news():
+    sources = load_sources()
+    candidates = []
 
     for source in sources:
-        if not source.get("enabled"):
+
+        if not source.get("enabled", False):
+            continue
+
+        source_name = source.get("name", "منبع نامشخص")
+        source_url = source.get("url", "").strip()
+
+        if not source_url:
             continue
 
         try:
-            feed = feedparser.parse(source["url"])
+            log.info("بررسی منبع: %s", source_name)
 
-            if not feed.entries:
-                print("منبع بدون خبر یا غیرقابل دسترس:", source["name"])
-                continue
+            feed = feedparser.parse(source_url)
 
             if getattr(feed, "bozo", False):
-                print("هشدار در دریافت منبع:", source["name"])
+                log.warning("هشدار در دریافت منبع: %s", source_name)
 
             entries = feed.entries[:MAX_ITEMS_PER_SOURCE]
 
-            for entry in reversed(entries):
+            for entry in entries:
+
                 title = clean_text(entry.get("title", ""))
                 link = entry.get("link", "").strip()
 
@@ -698,124 +811,214 @@ def poll_once():
                 if not title or not link:
                     continue
 
-                fingerprint = hashlib.sha256(
-                    (source["url"] + link + title).encode("utf-8")
-                ).hexdigest()
-
-                exists = conn.execute(
-                    "SELECT 1 FROM items WHERE id = ?",
-                    (fingerprint,)
-                ).fetchone()
-
-                if exists:
-                    print("[خبر تکراری - همان منبع]", title)
+                if not link.startswith(("https://", "http://")):
                     continue
 
-                normalized_title = normalize_text(title)
-
-                cutoff = (
-                    datetime.now(timezone.utc) - timedelta(days=3)
-                ).isoformat()
-
-                recent_items = conn.execute(
-                    "SELECT title FROM items WHERE published >= ?",
-                    (cutoff,)
-                ).fetchall()
-
-                duplicate = False
-
-                for old_item in recent_items:
-                    old_title = normalize_text(old_item[0] or "")
-
-                    if normalized_title == old_title:
-                        duplicate = True
-                        break
-
-                if duplicate:
-                    print("[خبر تکراری - منابع مختلف]", title)
+                if not is_recent(entry):
                     continue
 
-                category = classify(
-                    title,
-                    summary,
-                    source.get("category", "")
-                )
+                category = classify(title, summary)
 
-                if category is None:
-                    print("[حذف خبر نامرتبط]", title)
+                if not category:
                     continue
 
-                print(f"[خبر مناسب - {category}] {title}")
-
-                if not PUBLISH_ENABLED:
-                    print("انتشار غیرفعال است؛ خبر ثبت نشد.")
+                if len(summary) < 40:
+                    log.info("خلاصه ناکافی: %s", title)
                     continue
 
-                action_link = extract_action_link(entry)
-
-                message = (
-                    f"📌 {category}\n\n"
-                    f"📰 {title}\n\n"
-                    f"{summary[:MAX_SUMMARY_LENGTH]}\n\n"
-                )
-
-                if action_link:
-                    message += (
-                        f"🔗 لینک اقدام و ثبت‌نام:\n"
-                        f"{action_link}\n\n"
-                    )
-
-                message += (
-                    "📢 کانال رصد فرصت ایران:\n"
-                    "https://t.me/rasadirann"
-                )
-
-                if not send_to_telegram(message):
-                    continue
-
-                conn.execute(
-                    """
-                    INSERT INTO items
-                    (id, title, link, category, published)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (
-                        fingerprint,
-                        title,
-                        link,
-                        category,
-                        datetime.now(timezone.utc).isoformat()
-                    )
-                )
-
-                conn.commit()
+                candidates.append({
+                    "id": fingerprint(source_url, link, title),
+                    "title": title,
+                    "link": link,
+                    "summary": summary,
+                    "source": source_name,
+                    "category": category,
+                    "date": format_date(entry),
+                    "published": get_published_date(entry)
+                })
 
         except Exception as error:
-            print(
-                "خطا در منبع",
-                source.get("name"),
-                ":",
+            log.error(
+                "خطا در منبع %s: %s",
+                source_name,
                 error
             )
 
-    conn.close()
+    return candidates
 
+
+# =====================================================
+# 14. PROCESS NEWS
+# =====================================================
+
+def poll_once():
+    conn = connect_db()
+
+    try:
+        candidates = collect_news()
+
+        # خبرهای قدیمی‌تر ابتدا بررسی می‌شوند.
+        candidates.sort(
+            key=lambda item: item["published"] or datetime.min.replace(
+                tzinfo=timezone.utc
+            )
+        )
+
+        published_count = 0
+
+        for item in candidates:
+
+            if published_count >= MAX_POSTS_PER_CYCLE:
+                break
+
+            if daily_count(conn) >= MAX_POSTS_PER_DAY:
+                log.info("سقف انتشار روزانه تکمیل شده است.")
+                break
+
+            if already_seen(conn, item["id"]):
+                continue
+
+            if duplicate_title(conn, item["title"]):
+                log.info(
+                    "خبر تکراری از منبع دیگر حذف شد: %s",
+                    item["title"]
+                )
+                continue
+
+            log.info(
+                "خبر مناسب شناسایی شد: [%s] %s",
+                item["category"],
+                item["title"]
+            )
+
+            if not PUBLISH_ENABLED:
+                log.info("حالت آزمایشی: انتشار غیرفعال است.")
+                continue
+
+            now = datetime.now(timezone.utc).isoformat()
+
+            conn.execute(
+                """
+                INSERT INTO items (
+                    id,
+                    title,
+                    link,
+                    source,
+                    category,
+                    published,
+                    created_at,
+                    telegram_sent,
+                    rubika_sent
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)
+                """,
+                (
+                    item["id"],
+                    item["title"],
+                    item["link"],
+                    item["source"],
+                    item["category"],
+                    item["date"],
+                    now
+                )
+            )
+
+            conn.commit()
+
+            message = build_message(item)
+
+            if publish_item(conn, item["id"], message):
+                published_count += 1
+                log.info("انتشار کامل در هر دو کانال انجام شد.")
+
+            else:
+                log.warning(
+                    "ارسال کامل نشد؛ وضعیت برای تلاش بعدی ذخیره شد."
+                )
+
+        # تلاش مجدد برای کانالی که ارسال قبلی به آن ناموفق بوده
+        pending = conn.execute(
+            """
+            SELECT id, title, link, source, category, published
+            FROM items
+            WHERE telegram_sent = 0 OR rubika_sent = 0
+            ORDER BY created_at ASC
+            LIMIT 3
+            """
+        ).fetchall()
+
+        for row in pending:
+            item_id, title, link, source, category, published = row
+
+            item = {
+                "title": title,
+                "link": link,
+                "source": source,
+                "category": category,
+                "date": published,
+                "summary": "برای مشاهده جزئیات و شرایط، خبر اصلی را بررسی کنید."
+            }
+
+            publish_item(
+                conn,
+                item_id,
+                build_message(item)
+            )
+
+    except Exception as error:
+        log.exception("خطا در چرخه بررسی اخبار: %s", error)
+
+    finally:
+        conn.close()
+
+
+# =====================================================
+# 15. TEST MESSAGE
+# =====================================================
+
+def send_test_message():
+    message = (
+        "🟦 کافی‌نت هوشمند ادراپانا\n\n"
+        "✅ پیام آزمایشی ربات\n\n"
+        "ارتباط ربات با کانال‌ها در حال بررسی است.\n\n"
+        f"تلگرام: {TELEGRAM_LINK}\n"
+        f"روبیکا: {RUBIKA_LINK}"
+    )
+
+    if not all([
+        TELEGRAM_TOKEN,
+        TELEGRAM_CHANNEL,
+        RUBIKA_TOKEN,
+        RUBIKA_CHANNEL
+    ]):
+        log.error("تنظیمات هر دو کانال کامل نیست.")
+        return
+
+    send_telegram(message)
+    send_rubika(message)
+
+
+# =====================================================
+# 16. START
+# =====================================================
 
 if __name__ == "__main__":
-    print("سامانه رصد فرصت ایران آغاز شد.")
-    print(
-        "انتشار خودکار:",
+
+    log.info("سامانه کافی‌نت هوشمند ادراپانا شروع شد.")
+
+    log.info(
+        "وضعیت انتشار خودکار: %s",
         "فعال" if PUBLISH_ENABLED else "غیرفعال"
     )
 
-    if TEST_TELEGRAM_ON_START:
-        print("ارسال پیام آزمایشی...")
+    if TEST_ON_START:
         send_test_message()
 
     while True:
         try:
             poll_once()
+
         except Exception as error:
-            print("خطای برنامه:", error)
+            log.exception("خطای اصلی برنامه: %s", error)
 
         time.sleep(POLL_SECONDS)
